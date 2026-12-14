@@ -14,7 +14,7 @@
 
 OpenAI Docs 在当前网络环境下无法直接抓取正文，官方页面可能返回访问拦截页。因此，实际协议以运行时安装的 Codex 版本通过 `generate-ts`/`generate-json-schema` 生成的产物为准；升级时再用 [OpenAI Docs - Codex](https://developers.openai.com/codex) 核对语义和兼容性。本文不把实验性协议字段当作跨版本稳定 API。
 
-原始设计基线为 `codex-cli 0.115.0`；当前兼容性验证版本为 `0.170.0`。`codex app-server` 及协议仍属于 experimental，必须记录能力集并维护兼容测试。
+原始设计基线为 `codex-cli 0.115.0`。当前兼容性验证版本为 `0.177.4`。`codex app-server` 及协议仍属于 experimental，必须记录能力集并维护兼容测试。
 
 ## 2. 目标和非目标
 
@@ -200,13 +200,14 @@ interface CodexAdapter {
 
 ### 5.3 第一版使用的方法和事件
 
-#### 0.162.1 至 0.170.0 的兼容约定
+#### 0.162.1 至 0.177.4 的兼容约定
 
 - `thread/rollback` 已移除。分页线程先通过 `thread/turns/list` 找到最后一轮，再发送 `thread/revert {threadId,beforeTurnId}`；此操作只调整会话历史，不撤销文件修改。
 - `historyMode=legacy` 不能使用 `thread/revert`。旧版服务器保留原有 rollback；新版服务器改为 `thread/fork {threadId,lastTurnId}` 保留截至上一轮的历史，第一轮重发创建同目录和模型/审批/沙箱设置的新线程。原线程不被截断，前端通过 `replacesThreadId` 切换订阅。
 - 分页历史先读取元数据，再用每页 20 轮、总预算 3 秒的 `thread/turns/list itemsView=full` 读取完整明细。若完整读取超时，改用原生 `itemsView=summary` 分页加载全部用户消息和最终回复，并标记部分历史执行明细暂不可用；不修改 Codex 历史。该线程在接下来 60 秒内直接读取摘要，同一线程的并发读取合并。摘要展示不等待接管；回退边界单独查询最新一轮摘要，不依赖完整执行历史。未持久化的新线程按空历史处理。
 - 新版按消息提供毫秒级 `startedAtMs`；历史优先读取该字段，实时展示使用开始事件时间，完成通知不会把它替换为完成时间。旧历史仍回退到既有时间字段。
 - `0.170.0` 的回复展示标记为 `hide` 或 `block` 时，daemon 将对应历史项和包含该项的实时通知替换为占位提示，不转发该项的原文或私有展示元数据。
+- `0.177.4` 的动态工具请求如果声明 `supportedResultFormat: "structuredContent"`，点击「忽略并继续」会返回 `{success: false, errorMessage}`。较早版本继续接收带文本内容项的失败响应。
 - Plan 的步骤为 `{step,status}`；Token 用量为 `{total:{inputTokens,outputTokens,totalTokens},last:...}`；文件修改类型为 `{type,move_path?}`。daemon 与前端均规范化为稳定领域字段，不把对象直接渲染为数字或状态文字。
 - 权限请求回复 `{permissions,scope:"turn"}`，MCP elicitation 回复 `{action,content,_meta}`，不是通用 `{decision}`。所有 pending 请求保存在进程适配层，刷新和重新订阅时恢复；未知请求返回 JSON-RPC 错误，避免永久等待。
 - 普通 HTTP 局域网可能没有 `crypto.randomUUID`。所有前端本地 ID 复用兼容生成器；React 错误边界提供重载入口。发送失败显示错误并恢复文本，不允许错误展示自身导致黑屏。

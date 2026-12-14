@@ -82,6 +82,18 @@ describe("Codex protocol mapping", () => {
     expect(summaryFromRaw({ id: "input", status: { type: "active", activeFlags: ["waitingOnUserInput"] } }).status).toBe("waiting_input");
   });
 
+  it("retains the advertised format when a pending dynamic tool request is restored", () => {
+    const adapter = new CodexProcess();
+    adapter["handleLine"](JSON.stringify({
+      id: 7,
+      method: "item/tool/call",
+      params: { threadId: "t", tool: "example", arguments: {}, supportedResultFormat: "structuredContent" },
+    }));
+    expect(adapter.getPendingRequests("t")).toMatchObject([
+      { id: 7, kind: "tool_call", tool: "example", supportedResultFormat: "structuredContent" },
+    ]);
+  });
+
   it("maps common app-server items without exposing raw protocol to the UI", () => {
     expect(itemFromRaw({ type: "userMessage", id: "u1", content: [{ type: "text", text: "hello" }] })).toMatchObject({ id: "u1", kind: "user", text: "hello" });
     expect(itemFromRaw({ type: "commandExecution", id: "c1", command: "ls", aggregatedOutput: "file.txt", status: "completed" })).toMatchObject({ id: "c1", kind: "command", command: "ls", output: "file.txt" });

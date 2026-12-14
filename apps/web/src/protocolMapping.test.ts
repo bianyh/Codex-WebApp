@@ -31,6 +31,12 @@ describe("typed server-request replies", () => {
     expect(responseForRequest({ ...request("elicitation"), detail: '{"name":"test"}' }, "accept")).toEqual({ action: "accept", content: { name: "test" }, _meta: null });
     expect(responseForRequest(request("elicitation"), "decline")).toEqual({ action: "decline", content: null, _meta: null });
   });
+  it("uses the advertised dynamic tool error format and falls back for older requests", () => {
+    const legacy = responseForRequest(request("tool_call"), "unsupported");
+    expect(legacy).toEqual({ success: false, contentItems: [{ type: "inputText", text: expect.any(String) }] });
+    expect(responseForRequest({ ...request("tool_call"), supportedResultFormat: "structuredContent" }, "unsupported"))
+      .toEqual({ success: false, errorMessage: expect.any(String) });
+  });
   it("keeps free-text guidance in user-input answers", () => {
     expect(responseForRequest({ ...request("user_input"), questions: [{ id: "q1", question: "Choose" }], detail: JSON.stringify({ answers: { q1: "Yes" }, freeText: "with tests" }) }, "answer")).toEqual({ answers: { q1: { answers: ["Yes\nwith tests"] } } });
   });

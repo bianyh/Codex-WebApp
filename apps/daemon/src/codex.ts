@@ -596,6 +596,7 @@ export class CodexProcess {
           questions: Array.isArray(params.questions) ? params.questions as PendingRequest["questions"] : undefined,
           tool: typeof params.tool === "string" ? params.tool : undefined,
           arguments: params.arguments,
+          supportedResultFormat: kind === "tool_call" && params.supportedResultFormat === "structuredContent" ? "structuredContent" : undefined,
           permissions: params.permissions && typeof params.permissions === "object" ? params.permissions as Record<string, unknown> : undefined,
           requestedSchema: params.requestedSchema,
           url: typeof params.url === "string" ? params.url : undefined,

@@ -92,6 +92,7 @@ export type PendingRequest = {
   questions?: Array<{ id: string; header?: string; question: string; isSecret?: boolean; options?: Array<{ label: string; description?: string }> | null }>;
   tool?: string;
   arguments?: unknown;
+  supportedResultFormat?: "structuredContent";
   permissions?: Record<string, unknown>;
   requestedSchema?: unknown;
   url?: string;
