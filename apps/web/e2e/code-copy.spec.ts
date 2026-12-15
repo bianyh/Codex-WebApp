@@ -115,14 +115,15 @@ test("Markdown images from server paths render through the authenticated file en
       `![世界海陆判断图，1440×720](<${absolutePath}>)`,
       "![本地图片 2](file:///tmp/second-image.png)",
       "![本地图片 3](sandbox:/tmp/third-image.png)",
+      "![线程目录下的相对图片](relative-image.png)",
       "![远程图片](https://images.example.test/remote.png)",
     ].join("\n\n"),
   });
 
   const images = page.locator(".agent-message img.markdown-image");
-  await expect(images).toHaveCount(3);
-  const expectedPaths = [absolutePath, "/tmp/second-image.png", "/tmp/third-image.png"];
-  const expectedAlt = ["世界海陆判断图，1440×720", "本地图片 2", "本地图片 3"];
+  await expect(images).toHaveCount(4);
+  const expectedPaths = [absolutePath, "/tmp/second-image.png", "/tmp/third-image.png", "/tmp/relative-image.png"];
+  const expectedAlt = ["世界海陆判断图，1440×720", "本地图片 2", "本地图片 3", "线程目录下的相对图片"];
   for (const [index, expectedPath] of expectedPaths.entries()) {
     const image = images.nth(index);
     await expect(image).toHaveAttribute("alt", expectedAlt[index]!);
