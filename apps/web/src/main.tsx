@@ -195,9 +195,24 @@ const MessageMarkdown = memo(function MessageMarkdown({ text, cwd, onOpenFile }:
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[rehypeKatex]}
-      urlTransform={(url, key) => key === "href" && onOpenFile && /^(?:file:\/\/\/|sandbox:\/)/i.test(url) && resolveLocalFileHref(url, cwd) ? url : defaultUrlTransform(url)}
+      urlTransform={(url, key) => (key === "src" || (key === "href" && onOpenFile)) && resolveLocalFileHref(url, cwd) ? url : defaultUrlTransform(url)}
       components={{
         pre: CopyableMarkdownBlock,
+        img: ({ src, alt, title, node: _node, ...props }) => {
+          const target = resolveLocalFileHref(src, cwd);
+          if (!target) return <img {...props} src={src} alt={alt ?? ""} title={title} loading="lazy" />;
+          return (
+            <img
+              {...props}
+              className={`markdown-image${onOpenFile ? " previewable" : ""}`}
+              src={`/api/fs/raw?path=${encodeURIComponent(target.path)}`}
+              alt={alt ?? ""}
+              title={title ?? alt}
+              loading="lazy"
+              onClick={onOpenFile ? () => onOpenFile(fileEntryFromPath(target.path)) : undefined}
+            />
+          );
+        },
         a: ({ href, children, node: _node, ...props }) => {
           const target = resolveLocalFileHref(href, cwd);
           if (target && onOpenFile) {

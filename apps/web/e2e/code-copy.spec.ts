@@ -17,6 +17,8 @@ const markdown = [
   "    first line",
   "      second line",
 ].join("\n");
+const markdownImagePng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=", "base64");
+
 async function openConsole(page: Page, { clipboard = "api", light = false, message = markdown } = {}) {
   const snapshot = {
     thread,
@@ -51,6 +53,10 @@ async function openConsole(page: Page, { clipboard = "api", light = false, messa
   await page.route(`${origin}/**`, async (route) => {
     const pathname = new URL(route.request().url()).pathname;
     if (pathname.startsWith("/api/")) {
+      if (pathname === "/api/fs/raw") {
+        await route.fulfill({ body: markdownImagePng, contentType: "image/png" });
+        return;
+      }
       let data: unknown = [];
       if (pathname === "/api/auth/me") data = { authenticated: true };
       else if (pathname === "/api/threads") data = [thread];
@@ -100,6 +106,30 @@ test("mobile light theme copies through the HTTP clipboard fallback without over
   await expect.poll(() => page.evaluate(() => (window as Window & { __getCopiedText?: () => string }).__getCopiedText?.())).toBe("const answer = 42;\n  return answer;");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("Markdown images from server paths render through the authenticated file endpoint", async ({ page }) => {
+  const absolutePath = "/mnt/data_disk_2/bianyuhan/codex/16/world_map_1440x720.png";
+  await openConsole(page, {
+    message: [
+      `![世界海陆判断图，1440×720](<${absolutePath}>)`,
+      "![本地图片 2](file:///tmp/second-image.png)",
+      "![本地图片 3](sandbox:/tmp/third-image.png)",
+      "![远程图片](https://images.example.test/remote.png)",
+    ].join("\n\n"),
+  });
+
+  const images = page.locator(".agent-message img.markdown-image");
+  await expect(images).toHaveCount(3);
+  const expectedPaths = [absolutePath, "/tmp/second-image.png", "/tmp/third-image.png"];
+  const expectedAlt = ["世界海陆判断图，1440×720", "本地图片 2", "本地图片 3"];
+  for (const [index, expectedPath] of expectedPaths.entries()) {
+    const image = images.nth(index);
+    await expect(image).toHaveAttribute("alt", expectedAlt[index]!);
+    await expect(image).toHaveAttribute("src", `/api/fs/raw?path=${encodeURIComponent(expectedPath)}`);
+    await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1);
+  }
+  await expect(page.locator('.agent-message img[src="https://images.example.test/remote.png"]')).toHaveCount(1);
 });
 
 test("thread actions show and copy the full thread ID on a narrow screen", async ({ page }) => {
