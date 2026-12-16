@@ -6,6 +6,7 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { normalizeMarkdownMath } from "./markdown";
 import { FileDropHint, FileUploadProgress, useFileDrop, useFileUploads } from "./fileUpload";
+import { VideoPreview } from "./VideoPreview";
 import {
   ArrowLeft,
   Check,
@@ -152,7 +153,7 @@ export function kindFromName(name: string): FsEntry["kind"] {
   const extension = name.includes(".") ? `.${name.split(".").pop()?.toLowerCase()}` : "";
   if ([".md", ".mdx"].includes(extension)) return "markdown";
   if ([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif"].includes(extension)) return "image";
-  if ([".mp4", ".webm", ".mov", ".m4v", ".ogv"].includes(extension)) return "video";
+  if ([".mp4", ".webm", ".mov", ".m4v", ".ogv", ".mkv", ".avi", ".wmv", ".flv", ".mpg", ".mpeg", ".mts", ".m2ts"].includes(extension)) return "video";
   if ([".mp3", ".wav", ".ogg", ".m4a", ".flac"].includes(extension)) return "audio";
   if (extension === ".pdf") return "pdf";
   if (extension === ".doc" || extension === ".docx") return "word";
@@ -628,7 +629,7 @@ export function FilePreview({
           )}
           {entry.kind === "image" && <img src={rawUrl} alt={entry.name} />}
           {entry.kind === "video" && (
-            <video src={rawUrl} controls playsInline preload="metadata" />
+            <VideoPreview key={entry.path} path={entry.path} name={entry.name} rawUrl={rawUrl} />
           )}
           {entry.kind === "audio" && (
             <audio src={rawUrl} controls preload="metadata" />

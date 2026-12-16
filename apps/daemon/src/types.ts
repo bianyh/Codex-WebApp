@@ -1,3 +1,8 @@
+export type CodexProfile = "api" | "official";
+export type ProfileStatus = { available: boolean; signedIn: boolean };
+export type ProfilesStatus = { api: ProfileStatus; official: ProfileStatus & { proxyConfigured: boolean } };
+export type DeviceLogin = { verificationUrl: string; userCode: string };
+
 export type ThreadStatus = "idle" | "running" | "waiting_approval" | "waiting_input" | "completed" | "failed" | "interrupted" | "unknown";
 
 export type GoalStatus = "active" | "paused" | "blocked" | "usageLimited" | "budgetLimited" | "complete" | "unknown";
@@ -24,6 +29,7 @@ export type ModelOption = {
   description: string;
   isDefault: boolean;
   isCustom?: boolean;
+  profile?: CodexProfile;
   inputModalities: Array<"text" | "image" | "audio">;
   supportedReasoningEfforts?: Array<{ reasoningEffort: string; description: string }>;
   defaultReasoningEffort?: string;
@@ -43,6 +49,7 @@ export type RuntimeInventory = { quotas: { available: boolean; error?: string; o
 
 export type ThreadSummary = {
   id: string;
+  profile?: CodexProfile;
   title: string;
   cwd?: string;
   status: ThreadStatus;
@@ -115,6 +122,7 @@ export type ThreadSnapshot = {
 };
 
 export type ConsoleEvent = {
+  profile?: CodexProfile;
   eventId: string;
   threadId?: string;
   sourceMethod: string;

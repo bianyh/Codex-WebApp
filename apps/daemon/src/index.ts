@@ -1,9 +1,8 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { Readable } from "node:stream";
 import { stdin as processStdin } from "node:process";
+import { Readable } from "node:stream";
 import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import websocket from "@fastify/websocket";
@@ -13,23 +12,27 @@ import { z } from "zod";
 import { allowedOrigin, config } from "./config.js";
 import { loadState, getCustomModels, getState, persistState, setCustomModels } from "./state.js";
 import { authenticated, login, logout, requireAuth, setPassword } from "./auth.js";
-import { CodexProcess, errorTextFromRaw, itemFromRaw, planFromRaw, statusFromRaw, summaryFromRaw, tokenUsageFromRaw } from "./codex.js";
+import { errorTextFromRaw, itemFromRaw, planFromRaw, statusFromRaw, tokenUsageFromRaw } from "./codex.js";
+import { CodexProfiles } from "./codexProfiles.js";
 import { goalFromRaw, goalUnsupported, goalUpdateSchema } from "./goal.js";
 import { executionSettingsSchema } from "./executionSettings.js";
 import { inventoryFromRaw, quotasFromRaw, runtimeSettingsFromRaw } from "./runtimeMapping.js";
-import type { ExecutionSettings, QueueEntry, RuntimeInventory } from "./types.js";
+import type { CodexProfile, ProfilesStatus, ExecutionSettings, QueueEntry, RuntimeInventory } from "./types.js";
 import { ExternalCodexController } from "./externalCodex.js";
 import { ThreadActivityTracker, type ThreadActivity } from "./threadActivity.js";
 import { ThreadIndexReconciler } from "./threadIndex.js";
 import { threadForkSchema } from "./threadFork.js";
+import { continuationSchema } from "./profileContinuation.js";
 import { runWorkspaceCommand } from "./workspaceCommand.js";
 import { resolveServerDirectory, resolveServerPath } from "./serverDirectory.js";
-import { saveUpload, UploadBodyError } from "./upload.js";
 import { officePreviewKind, OfficePreviewCache, OfficePreviewError } from "./officePreview.js";
+import { saveUpload, UploadBodyError } from "./upload.js";
+import { sendFileBytes, videoFormat } from "./mediaFile.js";
+import { VideoPreview, VideoPreviewError } from "./videoPreview.js";
 import type { ConsoleEvent, GoalState, ModelOption, ThreadSnapshot, ThreadStatus, ThreadSummary, TurnAttachment, TurnInput } from "./types.js";
 
 const daemon = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } });
-const codex = new CodexProcess();
+const codex = new CodexProfiles();
 const sockets = new Set<WebSocket>();
 const eventBuffer: ConsoleEvent[] = [];
 const snapshots = new Map<string, ThreadSnapshot>();
@@ -40,18 +43,19 @@ const goalStates = new Map<string, GoalState>();
 const activeCompactions = new Set<string>();
 const archivedIds = new Set<string>();
 const externalCodex = new ExternalCodexController({
-  isIgnoredPid: (pid) => pid === codex.pid,
+  isIgnoredPid: (pid) => codex.pids.includes(pid),
 });
 type QueuedTurn = QueueEntry;
 const queuedTurns = new Map<string, QueuedTurn[]>();
 const drainingQueues = new Set<string>();
 const turnOperations = new Map<string, Promise<void>>();
 let refreshingActivities: Promise<void> | null = null;
-let cachedOfficialModels: ModelOption[] = [];
+let cachedApiModels: ModelOption[] = [];
 const runningCommands = new Map<string, AbortController>();
 const officePreviews = new OfficePreviewCache();
+const videoPreviews = new VideoPreview();
 const activityTracker = new ThreadActivityTracker(
-  (threadId, turnId) => codex.ownsTurn(threadId, turnId),
+  (threadId, turnId) => codex.forThread(threadId).ownsTurn(threadId, turnId),
   (rolloutPath) => externalCodex.ownerFor(rolloutPath),
 );
 const threadIndex = new ThreadIndexReconciler({
@@ -75,18 +79,15 @@ function publicThread(thread: ThreadSummary): ThreadSummary {
 }
 
 function publicSnapshot(snapshot: ThreadSnapshot): ThreadSnapshot {
-  return { ...snapshot, compaction: activeCompactions.has(snapshot.thread.id) ? "running" : snapshot.compaction, thread: publicThread(snapshot.thread), pendingRequests: codex.getPendingRequests(snapshot.thread.id), goalState: goalStates.get(snapshot.thread.id) };
+  return { ...snapshot, compaction: activeCompactions.has(snapshot.thread.id) ? "running" : snapshot.compaction, thread: publicThread(snapshot.thread), pendingRequests: codex.forThread(snapshot.thread.id).getPendingRequests(snapshot.thread.id), goalState: goalStates.get(snapshot.thread.id) };
 }
 
 async function readGoalState(threadId: string): Promise<GoalState> {
   if (!knownThreads.has(threadId)) {
-    const result = await codex.request("thread/read", { threadId, includeTurns: false }) as { thread: unknown };
-    const thread = summaryFromRaw(result.thread);
-    if (!thread.id || thread.id !== threadId) throw new Error("线程不存在");
-    knownThreads.set(threadId, thread);
+    knownThreads.set(threadId, await codex.readSummary(threadId));
   }
-  const canControl = codex.controlsThread(threadId);
-  const goal = await codex.getGoal(threadId);
+  const canControl = codex.forThread(threadId).controlsThread(threadId);
+  const goal = await codex.forThread(threadId).getGoal(threadId);
   const state: GoalState = { goal, supported: true, canControl, controlReason: canControl ? undefined : "此线程由其他 Codex 窗口持有，或尚未由控制台接管。请在原窗口暂停/退出后重新打开线程；控制台不会强制关闭它。" };
   goalStates.set(threadId, state);
   return state;
@@ -114,12 +115,14 @@ function customModelOption(model: string, displayName: string): ModelOption {
     description: "自定义模型名称，由本机 Codex 配置的模型提供商解析",
     isDefault: false,
     isCustom: true,
+    profile: "api",
     inputModalities: ["text", "image", "audio"],
   };
 }
 
-function mergeModels(official: ModelOption[]): ModelOption[] {
-  const result = [...official];
+function mergeModels(official: ModelOption[], profile: CodexProfile): ModelOption[] {
+  const result: ModelOption[] = official.map((entry) => ({ ...entry, profile }));
+  if (profile === "official") return result;
   const known = new Set(official.map((entry) => entry.model));
   for (const entry of getCustomModels()) {
     if (known.has(entry.model)) continue;
@@ -219,13 +222,13 @@ async function serializeTurnOperation(
 }
 
 async function takeControl(thread: ThreadSummary): Promise<boolean> {
-  if (await codex.tryTakeControl(thread.id)) return true;
+  if (await codex.forThread(thread.id).tryTakeControl(thread.id)) return true;
   const owner = await externalCodex.ownerFor(thread.rolloutPath);
   if (!owner || owner.active) return false;
   await externalCodex.closeIdleOwner(thread.rolloutPath);
   for (let attempt = 0; attempt < 8; attempt += 1) {
     await delay(250);
-    if (await codex.tryTakeControl(thread.id)) return true;
+    if (await codex.forThread(thread.id).tryTakeControl(thread.id)) return true;
   }
   return false;
 }
@@ -246,7 +249,8 @@ async function drainQueuedTurnsLocked(threadId: string): Promise<void> {
     if (!(await takeControl(thread))) return;
     const next = queue[0];
     if (!next) return;
-    await codex.startTurn(
+    await codex.requireLogin(codex.profileForThread(threadId));
+    await codex.forThread(threadId).startTurn(
       threadId,
       { text: next.text, attachments: next.attachments },
       { model: next.model, effort: next.effort, serviceTier: next.serviceTier, mode: next.mode },
@@ -293,25 +297,35 @@ function pushEvent(event: ConsoleEvent): void {
     event.sourceMethod === "mcpServer/elicitation/request" ||
     event.sourceMethod === "item/tool/call"
   );
+  if (isRequest && !event.threadId) return;
   const payload = isRequest
-    ? JSON.stringify({ type: "server_request", eventId: event.eventId, threadId: event.threadId, request: codex.getPendingRequests(event.threadId ?? "").find((request) => request.id === event.event.requestId) })
+    ? JSON.stringify({ type: "server_request", eventId: event.eventId, threadId: event.threadId, request: codex.forThread(event.threadId!).getPendingRequests(event.threadId!).find((request) => request.id === event.event.requestId) })
     : JSON.stringify({ type: "thread_event", eventId: event.eventId, threadId: event.threadId, event: { method: event.sourceMethod, params: event.event, receivedAt: event.receivedAt } });
   for (const socket of sockets) {
     // A mobile client subscribes to one thread. Sending every other thread's
     // delta can saturate a slow connection while another session is active.
-    if (event.threadId && subscriptions.get(socket) !== event.threadId) continue;
+    const subscribed = subscriptions.get(socket);
+    if (event.threadId && subscribed !== event.threadId) continue;
+    if (!event.threadId && (!subscribed || snapshots.get(subscribed)?.thread.profile !== event.profile)) continue;
     if (socket.readyState === WebSocket.OPEN) socket.send(payload);
   }
 }
 
 function updateSnapshot(event: ConsoleEvent): void {
-  if (event.sourceMethod === "server/exit") activeCompactions.clear();
+  if (event.sourceMethod === "server/exit") {
+    for (const id of activeCompactions) {
+      if (codex.profileForThread(id) !== event.profile) continue;
+      activeCompactions.delete(id);
+      const snapshot = snapshots.get(id);
+      if (snapshot) snapshot.compaction = "failed";
+    }
+  }
   if (!event.threadId) return;
   if (event.sourceMethod === "thread/goal/updated" || event.sourceMethod === "thread/goal/cleared") {
     const previous = goalStates.get(event.threadId);
     try {
       const goal = event.sourceMethod === "thread/goal/cleared" ? null : goalFromRaw(event.event.goal, event.threadId);
-      goalStates.set(event.threadId, { ...previous, goal, supported: true, canControl: codex.controlsThread(event.threadId) });
+      goalStates.set(event.threadId, { ...previous, goal, supported: true, canControl: codex.forThread(event.threadId).controlsThread(event.threadId) });
     } catch { daemon.log.warn("忽略无效的 Codex 目标通知"); }
   }
   const snapshot = snapshots.get(event.threadId);
@@ -415,7 +429,14 @@ function updateSnapshot(event: ConsoleEvent): void {
   }
 }
 
-codex.onEvent((event) => { updateSnapshot(event); pushEvent(event); });
+codex.onEvent((event) => {
+  if (event.sourceMethod === "profile/changed") {
+    broadcast({ type: "profile_changed", failed: event.event.failed === true });
+    return;
+  }
+  updateSnapshot(event);
+  pushEvent(event);
+});
 
 async function refreshThreadActivities(): Promise<void> {
   for (const thread of knownThreads.values()) {
@@ -426,7 +447,7 @@ async function refreshThreadActivities(): Promise<void> {
     thread.status = activity.status;
     thread.activeTurnId = activity.activeTurnId;
     thread.canInterrupt = activity.canInterrupt;
-    thread.canRetry = !isTurnActiveStatus(activity.status) && codex.controlsThread(thread.id);
+    thread.canRetry = !isTurnActiveStatus(activity.status) && codex.forThread(thread.id).controlsThread(thread.id);
     thread.activitySource = activity.activitySource;
     const snapshot = snapshots.get(thread.id);
     if (snapshot) snapshot.thread = { ...snapshot.thread, ...thread };
@@ -460,7 +481,6 @@ function scheduleThreadActivityRefresh(): void {
 const textExtensions = new Set([".txt", ".md", ".mdx", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".csv", ".tsv", ".log", ".xml", ".html", ".css", ".scss", ".less", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".py", ".rs", ".go", ".java", ".kt", ".kts", ".c", ".h", ".cc", ".cpp", ".hpp", ".sh", ".bash", ".zsh", ".fish", ".sql", ".tex", ".bib", ".vue", ".svelte", ".env", ".gitignore"]);
 const mimeTypes: Record<string, string> = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".svg": "image/svg+xml", ".avif": "image/avif",
-  ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".m4v": "video/x-m4v", ".ogv": "video/ogg",
   ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".m4a": "audio/mp4", ".flac": "audio/flac",
   ".pdf": "application/pdf", ".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".json": "application/json; charset=utf-8", ".html": "text/html; charset=utf-8",
   ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -471,7 +491,7 @@ function fileKind(filePath: string) {
   const extension = path.extname(filePath).toLowerCase();
   if (extension === ".md" || extension === ".mdx") return "markdown";
   if (mimeTypes[extension]?.startsWith("image/")) return "image";
-  if (mimeTypes[extension]?.startsWith("video/")) return "video";
+  if (videoFormat(filePath)) return "video";
   if (mimeTypes[extension]?.startsWith("audio/")) return "audio";
   if (extension === ".pdf") return "pdf";
   const officeKind = officePreviewKind(filePath);
@@ -514,18 +534,37 @@ async function buildServer(): Promise<void> {
     threadIndex.close();
     for (const controller of runningCommands.values()) controller.abort();
     runningCommands.clear();
+    await videoPreviews.close();
   });
-  daemon.get("/api/healthz", async (request) => ok(request, { ok: true, daemonVersion: "0.1.0", buildRevision: process.env.CODEX_CONSOLE_BUILD_REVISION, codexVersion: codex.version, appServer: codex.version === "unknown" ? "starting" : "ready", activeThreads: [...lastActivities.values()].filter((activity) => isTurnActiveStatus(activity.status)).length, activeCommands: runningCommands.size, activeUploads, queuedTurns: [...queuedTurns.values()].reduce((total, queue) => total + queue.length, 0), pendingRequests: [...snapshots.keys()].reduce((total, threadId) => total + codex.getPendingRequests(threadId).length, 0), turnOperations: turnOperations.size + activeCompactions.size, loadedThreads: snapshots.size, uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000) }));
+  daemon.get("/api/healthz", async (request) => {
+    const active = new Set([...codex.api.activeThreadIds, ...codex.official.activeThreadIds]);
+    for (const [id, activity] of lastActivities) if (isTurnActiveStatus(activity.status)) active.add(id);
+    return ok(request, {
+      ok: true, daemonVersion: "0.1.0", buildRevision: process.env.CODEX_CONSOLE_BUILD_REVISION,
+      codexVersion: codex.version, appServer: codex.version === "unknown" ? "starting" : "ready",
+      officialCodexVersion: codex.official.version,
+      officialAppServer: !codex.configured ? "disabled" : codex.official.version === "unknown" ? "starting" : "ready",
+      activeThreads: active.size, activeCommands: runningCommands.size, activeUploads, activeVideoConversions: Number(videoPreviews.busy),
+      queuedTurns: [...queuedTurns.values()].reduce((total, queue) => total + queue.length, 0),
+      pendingRequests: codex.api.pendingCount + codex.official.pendingCount + Number(codex.loginPending),
+      turnOperations: turnOperations.size + activeCompactions.size, loadedThreads: snapshots.size,
+      uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
+    });
+  });
   daemon.post<{ Body: { password?: string } }>("/api/auth/login", async (request, reply) => { await login(request, reply, typeof request.body?.password === "string" ? request.body.password : ""); return; });
   daemon.post("/api/auth/logout", async (request, reply) => { if (!(await requireAuth(request, reply))) return; await logout(request, reply); });
   daemon.get("/api/auth/me", async (request, reply) => { if (!(await requireAuth(request, reply))) return; return ok(request, { authenticated: true, passwordConfigured: Boolean(getState().passwordHash), codexVersion: codex.version }); });
-  daemon.get("/api/models", async (request, reply) => {
+  daemon.get<{ Querystring: { profile?: string } }>("/api/models", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
+    const profile = request.query.profile ?? "api";
+    if (profile !== "official" && profile !== "api") return reply.code(400).send(failure(request, "invalid_profile", "账号类型无效"));
     try {
-      cachedOfficialModels = await codex.listModels();
-      return ok(request, mergeModels(cachedOfficialModels));
+      await codex.requireLogin(profile);
+      const loaded = await codex[profile].listModels();
+      if (profile === "api") cachedApiModels = loaded;
+      return ok(request, mergeModels(loaded, profile));
     } catch (error) {
-      const customModels = mergeModels([]);
+      const customModels = mergeModels([], profile);
       if (customModels.length > 0) return ok(request, customModels);
       return reply.code(503).send(
         failure(
@@ -535,6 +574,22 @@ async function buildServer(): Promise<void> {
           true,
         ),
       );
+    }
+  });
+  daemon.get("/api/profiles", async (request, reply) => {
+    if (!(await requireAuth(request, reply))) return;
+    reply.header("Cache-Control", "no-store");
+    const [api, official] = await Promise.all([codex.status("api"), codex.status("official")]);
+    return ok(request, { api, official: { ...official, proxyConfigured: codex.configured } } satisfies ProfilesStatus);
+  });
+  daemon.post("/api/profiles/official/login/start", async (request, reply) => {
+    if (!(await requireAuth(request, reply))) return;
+    reply.header("Cache-Control", "no-store");
+    if (!codex.configured) return reply.code(409).send(failure(request, "proxy_not_configured", "尚未配置官方 Codex 代理"));
+    try {
+      return ok(request, await codex.startLogin());
+    } catch {
+      return reply.code(503).send(failure(request, "official_login_failed", "无法开始官方登录，请检查本机代理和账号状态后重试", true));
     }
   });
   daemon.post<{ Body: { model?: string; displayName?: string } }>("/api/models/custom", async (request, reply) => {
@@ -548,7 +603,7 @@ async function buildServer(): Promise<void> {
     if (models.some((entry) => entry.model === parsed.data.model)) {
       return reply.code(409).send(failure(request, "model_exists", "该自定义模型已经存在"));
     }
-    if (cachedOfficialModels.some((entry) => entry.model === parsed.data.model)) {
+    if (cachedApiModels.some((entry) => entry.model === parsed.data.model)) {
       return reply.code(409).send(failure(request, "model_exists", "该模型已经由 Codex 提供，无需重复添加"));
     }
     const entry = { model: parsed.data.model, displayName: parsed.data.displayName || parsed.data.model };
@@ -751,29 +806,34 @@ async function buildServer(): Promise<void> {
     });
   }
 
-  daemon.get<{ Querystring: { path?: string } }>("/api/fs/raw", async (request, reply) => {
+  daemon.route<{ Querystring: { path?: string } }>({
+      method: ["GET", "HEAD", "POST"], url: "/api/fs/video-preview",
+      handler: async (request, reply) => {
+        if (!(await requireAuth(request, reply))) return;
+        if (typeof request.query.path !== "string" || !request.query.path) return reply.code(400).send(failure(request, "missing_path", "缺少视频路径"));
+        const create = request.method === "POST";
+        try {
+          const filename = await videoPreviews.prepare(request.query.path, config.codexCwd, config.ffmpegCommand, create);
+          if (create) return reply.header("Cache-Control", "no-store").send(ok(request, null));
+          return await sendFileBytes(request, reply, filename, "video/mp4", "preview.mp4");
+        } catch (error) {
+          if (error instanceof VideoPreviewError) return reply.code(error.status).send(failure(request, error.code, error.message, error.status === 429 || error.status === 409));
+          return reply.code(404).send(failure(request, "read_failed", "无法读取视频或兼容版本，请重新打开预览。"));
+        }
+      },
+  });
+
+  daemon.route<{ Querystring: { path?: string } }>({ method: ["GET", "HEAD"], url: "/api/fs/raw", handler: async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     try {
       if (!request.query.path) return reply.code(400).send(failure(request, "missing_path", "缺少文件路径"));
       const filePath = await resolveServerPath(request.query.path, config.codexCwd);
       const metadata = await stat(filePath);
       if (!metadata.isFile()) return reply.code(400).send(failure(request, "not_file", "所选路径不是文件"));
-      const contentType = mimeTypes[path.extname(filePath).toLowerCase()] ?? "application/octet-stream";
-      reply.header("Content-Type", contentType).header("Accept-Ranges", "bytes").header("Cache-Control", "private, no-store").header("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(path.basename(filePath))}`);
-      const range = request.headers.range;
-      if (range) {
-        const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-        if (!match) return reply.code(416).header("Content-Range", `bytes */${metadata.size}`).send();
-        const start = match[1] ? Number(match[1]) : 0;
-        const end = match[2] ? Math.min(Number(match[2]), metadata.size - 1) : metadata.size - 1;
-        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || start >= metadata.size) return reply.code(416).header("Content-Range", `bytes */${metadata.size}`).send();
-        reply.code(206).header("Content-Range", `bytes ${start}-${end}/${metadata.size}`).header("Content-Length", String(end - start + 1));
-        return reply.send(createReadStream(filePath, { start, end }));
-      }
-      reply.header("Content-Length", String(metadata.size));
-      return reply.send(createReadStream(filePath));
+      const contentType = videoFormat(filePath)?.mime ?? mimeTypes[path.extname(filePath).toLowerCase()] ?? "application/octet-stream";
+      return await sendFileBytes(request, reply, filePath, contentType, path.basename(filePath));
     } catch (error) { return reply.code(404).send(failure(request, "read_failed", error instanceof Error ? error.message : "无法读取文件")); }
-  });
+  } });
 
   daemon.post<{ Body: { cwd?: string; command?: string; commandId?: string } }>("/api/commands", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
@@ -819,7 +879,7 @@ async function buildServer(): Promise<void> {
         const result = { ...thread, ...(activity ? {
           status: activity.status, activeTurnId: activity.activeTurnId,
           canInterrupt: activity.canInterrupt, activitySource: activity.activitySource,
-        } : {}), canRetry: !archived && !isTurnActiveStatus(activity?.status ?? thread.status) && codex.controlsThread(thread.id) };
+        } : {}), canRetry: !archived && !isTurnActiveStatus(activity?.status ?? thread.status) && codex.forThread(thread.id).controlsThread(thread.id) };
         knownThreads.set(result.id, result);
         return publicThread(result);
       });
@@ -842,10 +902,10 @@ async function buildServer(): Promise<void> {
       snapshot.tokenUsage = snapshots.get(snapshot.thread.id)?.tokenUsage ?? snapshot.tokenUsage;
       snapshot.thread = await activityTracker.enrich(snapshot.thread);
       if (!snapshot.historyDetail && !isTurnActiveStatus(snapshot.thread.status) && !archivedIds.has(snapshot.thread.id)) {
-        await codex.tryTakeControl(snapshot.thread.id);
-        snapshot.thread.runtimeSettings = codex.runtimeSettings(snapshot.thread.id) ?? snapshot.thread.runtimeSettings;
+        await codex.forThread(snapshot.thread.id).tryTakeControl(snapshot.thread.id);
+        snapshot.thread.runtimeSettings = codex.forThread(snapshot.thread.id).runtimeSettings(snapshot.thread.id) ?? snapshot.thread.runtimeSettings;
       }
-      snapshot.thread.canRetry = !archivedIds.has(snapshot.thread.id) && !isTurnActiveStatus(snapshot.thread.status) && codex.controlsThread(snapshot.thread.id);
+      snapshot.thread.canRetry = !archivedIds.has(snapshot.thread.id) && !isTurnActiveStatus(snapshot.thread.status) && codex.forThread(snapshot.thread.id).controlsThread(snapshot.thread.id);
       knownThreads.set(snapshot.thread.id, snapshot.thread); snapshots.set(snapshot.thread.id, snapshot);
       return ok(request, publicSnapshot(snapshot));
     } catch (error) {
@@ -854,13 +914,14 @@ async function buildServer(): Promise<void> {
       return reply.code(missing ? 404 : 503).send(failure(request, missing ? "thread_not_found" : "thread_read_failed", message, !missing));
     }
   });
-  daemon.post<{ Body: { cwd?: string; model?: string; sandbox?: string; approvalPolicy?: string } }>("/api/threads", async (request, reply) => {
+  daemon.post<{ Body: { cwd?: string; model?: string; sandbox?: string; approvalPolicy?: string; profile?: string } }>("/api/threads", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     const parsed = z.object({
       cwd: z.string().trim().min(1).optional(),
       model: z.string().optional(),
       sandbox: z.string().optional(),
       approvalPolicy: z.string().optional(),
+      profile: z.enum(["api", "official"]).optional(),
     }).safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send(failure(request, "invalid_thread", "线程工作目录和设置必须有效"));
     let cwd: string | undefined;
@@ -885,20 +946,42 @@ async function buildServer(): Promise<void> {
   daemon.post<{ Params: { threadId: string } }>("/api/threads/:threadId/archive", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     try { await serializeTurnOperation(request.params.threadId, async () => {
-      const thread = knownThreads.get(request.params.threadId) ?? summaryFromRaw((await codex.request("thread/read", { threadId: request.params.threadId, includeTurns: false }) as { thread: unknown }).thread);
+      const thread = knownThreads.get(request.params.threadId) ?? await codex.readSummary(request.params.threadId);
       if ((thread && isTurnActiveStatus((await activityTracker.inspect(thread)).status)) || queuedTurns.get(request.params.threadId)?.length || activeCompactions.has(request.params.threadId)) throw new Error("请先结束活动任务并处理排队指令，再归档线程");
-      await codex.archiveThread(request.params.threadId); snapshots.delete(request.params.threadId); knownThreads.delete(request.params.threadId); lastActivities.delete(request.params.threadId);
+      await codex.forThread(request.params.threadId).archiveThread(request.params.threadId); snapshots.delete(request.params.threadId); knownThreads.delete(request.params.threadId); lastActivities.delete(request.params.threadId);
       archivedIds.add(request.params.threadId);
     }); return ok(request, null); } catch (error) { return reply.code(409).send(failure(request, "archive_failed", error instanceof Error ? error.message : "无法归档线程", true)); }
   });
-  daemon.post<{ Params: { threadId: string } }>("/api/threads/:threadId/unarchive", async (request, reply) => { if (!(await requireAuth(request, reply))) return; try { await serializeTurnOperation(request.params.threadId, async () => { await codex.unarchiveThread(request.params.threadId); archivedIds.delete(request.params.threadId); }); return ok(request, null); } catch (error) { return reply.code(503).send(failure(request, "unarchive_failed", error instanceof Error ? error.message : "无法恢复线程", true)); } });
+  daemon.post<{ Params: { threadId: string } }>("/api/threads/:threadId/unarchive", async (request, reply) => { if (!(await requireAuth(request, reply))) return; try { await serializeTurnOperation(request.params.threadId, async () => { await (await codex.resolve(request.params.threadId)).unarchiveThread(request.params.threadId); archivedIds.delete(request.params.threadId); }); return ok(request, null); } catch (error) { return reply.code(503).send(failure(request, "unarchive_failed", error instanceof Error ? error.message : "无法恢复线程", true)); } });
 
   daemon.patch<{ Params: { threadId: string } }>("/api/threads/:threadId/name", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     const parsed = z.object({ name: z.string().trim().min(1).max(200) }).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send(failure(request, "invalid_name", "名称必须为 1–200 个字符"));
-    try { await serializeTurnOperation(request.params.threadId, async () => { await codex.request("thread/name/set", { threadId: request.params.threadId, name: parsed.data.name }); const thread = knownThreads.get(request.params.threadId); if (thread) thread.title = parsed.data.name; const snapshot = snapshots.get(request.params.threadId); if (snapshot) snapshot.thread.title = parsed.data.name; }); return ok(request, null); }
+    try { await serializeTurnOperation(request.params.threadId, async () => { await (await codex.resolve(request.params.threadId)).request("thread/name/set", { threadId: request.params.threadId, name: parsed.data.name }); const thread = knownThreads.get(request.params.threadId); if (thread) thread.title = parsed.data.name; const snapshot = snapshots.get(request.params.threadId); if (snapshot) snapshot.thread.title = parsed.data.name; }); return ok(request, null); }
     catch (error) { return reply.code(409).send(failure(request, "rename_failed", error instanceof Error ? error.message : "重命名失败")); }
+  });
+  daemon.post<{ Params: { threadId: string } }>("/api/threads/:threadId/continue", async (request, reply) => {
+    if (!(await requireAuth(request, reply))) return;
+    const input = continuationSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send(failure(request, "invalid_continuation", "请检查目标账号、模型和问答范围"));
+    const id = request.params.threadId;
+    try {
+      let created: ThreadSnapshot | undefined;
+      await serializeTurnOperation(id, async () => {
+        const thread = knownThreads.get(id) ?? await codex.readSummary(id);
+        if (archivedIds.has(id)) throw new Error("请先恢复归档线程");
+        if (activeCompactions.has(id) || queuedTurns.get(id)?.length || isTurnActiveStatus((await activityTracker.inspect(thread)).status)) {
+          throw new Error("请先结束当前任务并处理排队指令，再切换账号");
+        }
+        created = await codex.continueThread(id, input.data);
+        knownThreads.set(created.thread.id, created.thread);
+        snapshots.set(created.thread.id, created);
+      });
+      return reply.code(201).send(ok(request, publicSnapshot(created!)));
+    } catch (error) {
+      return reply.code(409).send(failure(request, "continuation_failed", error instanceof Error ? error.message : "无法切换账号"));
+    }
   });
   daemon.post<{ Params: { threadId: string } }>("/api/threads/:threadId/fork", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
@@ -907,7 +990,7 @@ async function buildServer(): Promise<void> {
     try {
       let snapshot: ThreadSnapshot | undefined;
       await serializeTurnOperation(request.params.threadId, async () => {
-        const thread = knownThreads.get(request.params.threadId) ?? summaryFromRaw((await codex.request("thread/read", { threadId: request.params.threadId, includeTurns: false }) as { thread: unknown }).thread);
+        const thread = knownThreads.get(request.params.threadId) ?? await codex.readSummary(request.params.threadId);
         if (activeCompactions.has(thread.id) || queuedTurns.get(thread.id)?.length || isTurnActiveStatus((await activityTracker.inspect(thread)).status)) throw new Error("请先结束当前任务并处理排队指令，再创建分支");
         snapshot = await codex.forkThread(thread.id, parsed.data);
         knownThreads.set(snapshot.thread.id, snapshot.thread);
@@ -919,7 +1002,7 @@ async function buildServer(): Promise<void> {
   });
   daemon.post<{ Params: { threadId: string } }>("/api/threads/:threadId/compact", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
-    try { await serializeTurnOperation(request.params.threadId, async () => { const snapshot = snapshots.get(request.params.threadId); if (!snapshot) throw new Error("请先打开线程"); if (isTurnActiveStatus((await activityTracker.inspect(snapshot.thread)).status) || activeCompactions.has(request.params.threadId) || queuedTurns.get(request.params.threadId)?.length || archivedIds.has(request.params.threadId)) throw new Error("请等当前任务及排队指令结束后压缩上下文"); if (!(await codex.tryTakeControl(request.params.threadId))) throw new Error("外部 Codex 持有此线程，无法压缩"); snapshot.compaction = "running"; activeCompactions.add(request.params.threadId); try { await codex.request("thread/compact/start", { threadId: request.params.threadId }); } catch (error) { snapshot.compaction = "failed"; activeCompactions.delete(request.params.threadId); throw error; } broadcast({ type: "thread_snapshot", snapshot: publicSnapshot(snapshot) }, request.params.threadId); }); return ok(request, null); }
+    try { await serializeTurnOperation(request.params.threadId, async () => { const snapshot = snapshots.get(request.params.threadId); if (!snapshot) throw new Error("请先打开线程"); if (isTurnActiveStatus((await activityTracker.inspect(snapshot.thread)).status) || activeCompactions.has(request.params.threadId) || queuedTurns.get(request.params.threadId)?.length || archivedIds.has(request.params.threadId)) throw new Error("请等当前任务及排队指令结束后压缩上下文"); if (!(await codex.forThread(request.params.threadId).tryTakeControl(request.params.threadId))) throw new Error("外部 Codex 持有此线程，无法压缩"); snapshot.compaction = "running"; activeCompactions.add(request.params.threadId); try { await codex.forThread(request.params.threadId).request("thread/compact/start", { threadId: request.params.threadId }); } catch (error) { snapshot.compaction = "failed"; activeCompactions.delete(request.params.threadId); throw error; } broadcast({ type: "thread_snapshot", snapshot: publicSnapshot(snapshot) }, request.params.threadId); }); return ok(request, null); }
     catch (error) { return reply.code(409).send(failure(request, "compact_failed", error instanceof Error ? error.message : "压缩失败")); }
   });
   daemon.get<{ Params: { threadId: string } }>("/api/threads/:threadId/queue", async (request, reply) => { if (!(await requireAuth(request, reply))) return; return ok(request, queuedTurns.get(request.params.threadId) ?? []); });
@@ -939,16 +1022,19 @@ async function buildServer(): Promise<void> {
   });
   daemon.get<{ Querystring: { threadId?: string } }>("/api/runtime/status", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
-    const thread = request.query.threadId ? knownThreads.get(request.query.threadId) : undefined;
+    const id = request.query.threadId;
+    const thread = id ? knownThreads.get(id) ?? await codex.readSummary(id).catch(() => undefined) : undefined;
+    if (id && !thread) return reply.code(404).send(failure(request, "thread_not_found", "无法确定线程所属账号"));
+    const server = thread ? codex.forThread(thread.id) : codex.api;
     const cwd = thread?.cwd ?? config.codexCwd;
     const unavailable = { available: false, error: "当前 Codex 版本、配置或模型提供商不提供此状态", entries: [] };
-    const read = async (method: string, params: unknown, map: (raw: unknown) => unknown) => { try { return map(await codex.request(method, params, 12000)); } catch { return unavailable; } };
+    const read = async (method: string, params: unknown, map: (raw: unknown) => unknown) => { try { return map(await server.request(method, params, 12000)); } catch { return unavailable; } };
     const [quotas, mcp, skills, plugins, hooks] = await Promise.all([
       read("account/rateLimits/read", {}, quotasFromRaw),
       (async () => {
         try {
           const data: unknown[] = []; let cursor: string | null = null; const seen = new Set<string>();
-          do { const page = await codex.request("mcpServerStatus/list", { ...(thread ? { threadId: thread.id } : {}), limit: 100, cursor }, 12000) as { data?: unknown[]; nextCursor?: string }; data.push(...(page.data ?? [])); cursor = page.nextCursor ?? null; if (cursor && seen.has(cursor)) throw new Error("Repeated MCP cursor"); if (cursor) seen.add(cursor); } while (cursor);
+          do { const page = await server.request("mcpServerStatus/list", { ...(thread ? { threadId: thread.id } : {}), limit: 100, cursor }, 12000) as { data?: unknown[]; nextCursor?: string }; data.push(...(page.data ?? [])); cursor = page.nextCursor ?? null; if (cursor && seen.has(cursor)) throw new Error("Repeated MCP cursor"); if (cursor) seen.add(cursor); } while (cursor);
           return inventoryFromRaw("mcp", { data });
         } catch { return unavailable; }
       })(),
@@ -974,10 +1060,11 @@ async function buildServer(): Promise<void> {
     try {
       let state: GoalState | undefined;
       await serializeTurnOperation(request.params.threadId, async () => {
-        if (!(await codex.tryTakeControl(request.params.threadId))) throw new Error("当前线程被其他 Codex 窗口占用，无法修改目标。请先在原窗口暂停或退出，再重新打开线程。");
-        const existing = await codex.getGoal(request.params.threadId);
+        const server = await codex.resolve(request.params.threadId);
+        if (!(await server.tryTakeControl(request.params.threadId))) throw new Error("当前线程被其他 Codex 窗口占用，无法修改目标。请先在原窗口暂停或退出，再重新打开线程。");
+        const existing = await server.getGoal(request.params.threadId);
         const update = existing ? parsed.data : { ...parsed.data, status: parsed.data.status ?? ("paused" as const) };
-        const goal = await codex.setGoal(request.params.threadId, update);
+        const goal = await server.setGoal(request.params.threadId, update);
         state = { goal, supported: true, canControl: true };
         goalStates.set(request.params.threadId, state);
         broadcast({ type: "goal_state", threadId: request.params.threadId, state }, request.params.threadId);
@@ -990,8 +1077,9 @@ async function buildServer(): Promise<void> {
     try {
       const state: GoalState = { goal: null, supported: true, canControl: true };
       await serializeTurnOperation(request.params.threadId, async () => {
-        if (!(await codex.tryTakeControl(request.params.threadId))) throw new Error("当前线程被其他 Codex 窗口占用，无法删除目标。请先在原窗口暂停或退出，再重新打开线程。");
-        await codex.clearGoal(request.params.threadId);
+        const server = await codex.resolve(request.params.threadId);
+        if (!(await server.tryTakeControl(request.params.threadId))) throw new Error("当前线程被其他 Codex 窗口占用，无法删除目标。请先在原窗口暂停或退出，再重新打开线程。");
+        await server.clearGoal(request.params.threadId);
         goalStates.set(request.params.threadId, state);
         broadcast({ type: "goal_state", threadId: request.params.threadId, state }, request.params.threadId);
       });
@@ -1027,6 +1115,9 @@ async function buildServer(): Promise<void> {
             }));
             return;
           }
+          if (typeof action.threadId === "string" && ["start_turn", "steer_turn", "queue_turn"].includes(String(action.type))) {
+            await codex.requireLogin(codex.profileForThread(action.threadId));
+          }
           if (action.type === "start_turn" && typeof action.threadId === "string" && (typeof action.text === "string" || Array.isArray(action.attachments))) {
             await serializeTurnOperation(action.threadId, async () => {
               const thread = knownThreads.get(action.threadId as string) ?? snapshots.get(action.threadId as string)?.thread;
@@ -1044,15 +1135,15 @@ async function buildServer(): Promise<void> {
                 queueTurn(action.threadId as string, input, settings);
                 return;
               }
-              await codex.startTurn(action.threadId as string, input, settings);
+              await codex.forThread(action.threadId as string).startTurn(action.threadId as string, input, settings);
             });
             return;
           }
           if (action.type === "steer_turn" && typeof action.threadId === "string" && typeof action.turnId === "string" && (typeof action.text === "string" || Array.isArray(action.attachments))) {
             await serializeTurnOperation(action.threadId, async () => {
               const input = await resolveTurnInput(action);
-              if (codex.ownsTurn(action.threadId as string, action.turnId as string)) {
-                await codex.steerTurn(action.threadId as string, action.turnId as string, input);
+              if (codex.forThread(action.threadId as string).ownsTurn(action.threadId as string, action.turnId as string)) {
+                await codex.forThread(action.threadId as string).steerTurn(action.threadId as string, action.turnId as string, input);
               } else {
                 queueTurn(action.threadId as string, input, executionSettingsSchema.parse({ model: action.model, effort: action.effort, serviceTier: action.serviceTier, mode: action.mode }));
               }
@@ -1070,9 +1161,9 @@ async function buildServer(): Promise<void> {
           }
           if (action.type === "interrupt_turn" && typeof action.threadId === "string") {
             await serializeTurnOperation(action.threadId, async () => {
-              const ownedTurnId = codex.activeTurnId(action.threadId as string);
+              const ownedTurnId = codex.forThread(action.threadId as string).activeTurnId(action.threadId as string);
               if (ownedTurnId) {
-                await codex.interruptTurn(action.threadId as string, ownedTurnId);
+                await codex.forThread(action.threadId as string).interruptTurn(action.threadId as string, ownedTurnId);
                 return;
               }
               const thread = knownThreads.get(action.threadId as string) ?? snapshots.get(action.threadId as string)?.thread;
@@ -1116,14 +1207,19 @@ async function buildServer(): Promise<void> {
                 for (const [client, threadId] of subscriptions) if (threadId === action.threadId) subscriptions.set(client, rolledBack.thread.id);
               }
               try {
-                await codex.startTurn(rolledBack.thread.id, input, executionSettingsSchema.parse({ model: action.model, effort: action.effort, serviceTier: action.serviceTier, mode: action.mode }));
+                await codex.forThread(rolledBack.thread.id).startTurn(rolledBack.thread.id, input, executionSettingsSchema.parse({ model: action.model, effort: action.effort, serviceTier: action.serviceTier, mode: action.mode }));
               } catch (error) {
                 broadcast({ type: "error", threadId: rolledBack.thread.id, error: { code: "retry_failed", message: error instanceof Error ? error.message : "重发失败，历史已回退，请直接重新发送", retryable: true } }, rolledBack.thread.id);
               }
             });
             return;
           }
-          if (action.type === "respond_request" && (typeof action.requestId === "string" || typeof action.requestId === "number")) { await codex.respond(action.requestId, action.response ?? {}); return; }
+          if (action.type === "respond_request" && (typeof action.requestId === "string" || typeof action.requestId === "number")) {
+            const subscribed = subscriptions.get(socket);
+            if (!subscribed || (action.threadId !== undefined && action.threadId !== subscribed)) throw new Error("请在原线程处理这项请求");
+            await codex.respond(subscribed, action.requestId, action.response ?? {});
+            return;
+          }
           socket.send(JSON.stringify({ type: "error", error: { code: "invalid_action", message: "不支持的操作", retryable: false } }));
           } catch (error) {
             socket.send(JSON.stringify({

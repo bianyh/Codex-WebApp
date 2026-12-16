@@ -16,6 +16,7 @@ import {
   Activity,
   Archive,
   ArrowDown,
+  ArrowRightLeft,
   ArrowUp,
   Check,
   ChevronDown,
@@ -79,6 +80,9 @@ import { normalizeBareMermaid, normalizeMarkdownMath } from "./markdown";
 import { MermaidBlock, MermaidTheme } from "./MermaidBlock";
 import { createOptimisticUserItem, mergeTimelineItem, textFromRawItem } from "./messageState";
 import { formatMessageTimestamp } from "./messageTime";
+import { useProfiles } from "./OfficialAccount";
+import { ContinueDialog } from "./ContinueDialog";
+import type { ContinuationInput } from "../../daemon/src/profileContinuation";
 import { NewThreadDialog } from "./NewThreadDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { CommandPanel } from "./CommandPanel";
@@ -458,7 +462,7 @@ function ThreadDrawer({
             <MessageSquare size={15} />
             <span className="thread-row-copy">
               <strong>{thread.title || "未命名线程"}</strong>
-              <small>{thread.cwd?.split("/").pop() ?? "本机工作区"}</small>
+              <small><span className={`profile-indicator ${thread.profile === "official" ? "official" : "api"}`}>{thread.profile === "official" ? "官方" : "API"}</span>{thread.cwd?.split("/").pop() ?? "本机工作区"}</small>
             </span>
             <StatusPill status={thread.status} />
           </button>
@@ -1015,10 +1019,14 @@ function App() {
     try { const value = JSON.parse(localStorage.getItem("codex-console-execution-settings") ?? "{}"); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; }
   });
   const [threadActionsOpen, setThreadActionsOpen] = useState(false);
+  const [continueFrom, setContinueFrom] = useState<string | null>(null);
   const [branchTarget, setBranchTarget] = useState<{ threadId: string; item: Item; prompt: string } | null>(null);
-  const branchDraftRef = useRef<{ threadId: string; text: string } | null>(null);
+  const branchDraftRef = useRef<{ threadId: string; text: string; keepAttachments?: boolean } | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(initialTheme);
   const [models, setModels] = useState<ModelOption[]>([]);
+  const profiles = useProfiles(authenticated, api);
+  const { refresh: refreshProfiles } = profiles;
+  const [officialModels, setOfficialModels] = useState<ModelOption[]>([]);
   const [defaultModel, setDefaultModel] = useState(() => localStorage.getItem("codex-console-default-model") ?? "");
   const [threadModels, setThreadModels] = useState<Record<string, string>>(storedThreadModels);
   const [attachments, setAttachments] = useState<UploadAttachment[]>([]);
@@ -1046,7 +1054,11 @@ function App() {
   const [messageNavigation, setMessageNavigation] = useState({ index: 0, count: 0 });
   const [processExpanded, setProcessExpanded] = useState(true);
   const [visibleStart, setVisibleStart] = useState(0);
-  const selectedModel = selected ? threadModels[selected] ?? defaultModel : defaultModel;
+  const selectedProfile = selected
+    ? (snapshot?.thread.id === selected ? snapshot.thread.profile : undefined) ?? threads.find((thread) => thread.id === selected)?.profile ?? "api"
+    : "api";
+  const activeModels = selectedProfile === "official" ? officialModels : models;
+  const selectedModel = selected ? threadModels[selected] ?? (selectedProfile === "official" ? "" : defaultModel) : defaultModel;
   const turnIsActive = isTurnActiveStatus(snapshot?.thread.status);
   const trimTimelineRef = useRef(true);
   const pendingPrependHeightRef = useRef<number | null>(null);
@@ -1170,8 +1182,9 @@ function App() {
     if (generation !== threadListGeneration.current) return;
     const value = (Array.isArray(response) ? response : response.threads).filter((thread) => !unavailableThreadIds.current.has(thread.id));
     const preserveTail = background && paginatedThreadList.current;
+    const recentFirst = (a: Thread, b: Thread) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
     setThreads((previous) => cursor
-      ? [...previous, ...value.filter((entry) => !previous.some((thread) => thread.id === entry.id))]
+      ? [...previous, ...value.filter((entry) => !previous.some((thread) => thread.id === entry.id))].sort(recentFirst)
       : preserveTail ? [...value, ...previous.filter((thread) => !value.some((entry) => entry.id === thread.id))] : value);
     if (!preserveTail) setThreadCursor(Array.isArray(response) ? null : response.nextCursor);
     if (cursor) paginatedThreadList.current = true;
@@ -1210,12 +1223,26 @@ function App() {
       .then((value) => {
         setModels(value);
         if (!hadStoredDefaultModel.current) {
-          const defaultEntry = value.find((entry) => entry.isDefault);
+          const defaultEntry = value.find((entry) => (entry.profile ?? "api") === "api" && entry.isDefault);
           if (defaultEntry) setDefaultModel(defaultEntry.model);
         }
       })
-      .catch((reason) => setError(reason instanceof Error ? reason.message : "无法读取模型列表"));
+      .catch(() => setError("无法读取 API 模型列表"));
   }, [authenticated]);
+  useEffect(() => {
+    if (settingsOpen || newThreadOpen || continueFrom) void refreshProfiles();
+  }, [settingsOpen, newThreadOpen, continueFrom, refreshProfiles]);
+  useEffect(() => {
+    if (!authenticated || !profiles.status?.official.signedIn) {
+      setOfficialModels([]);
+      return;
+    }
+    let canceled = false;
+    void api<ModelOption[]>("/api/models?profile=official").then((value) => {
+      if (!canceled) setOfficialModels(value.map((entry) => ({ ...entry, profile: "official" })));
+    }).catch(() => { if (!canceled) setError("无法读取官方模型列表，仍可使用 Codex 默认模型"); });
+    return () => { canceled = true; };
+  }, [authenticated, profiles.status?.official.signedIn]);
   const addCustomModel = async (model: string, displayName?: string) => {
     const entry = await api<ModelOption>("/api/models/custom", {
       method: "POST",
@@ -1339,6 +1366,8 @@ function App() {
             typeof event.threadId === "string" ? event.threadId : undefined;
           const inner = event.event as TimelineEvent;
           if (!threadId || threadId === selected) applyEventRef.current(inner);
+        } else if (event.type === "profile_changed") {
+          void refreshProfiles(event.failed === true);
         } else if (event.type === "server_unavailable") {
           setConnection("offline");
           setError("Codex 服务正在重连，请稍后重试");
@@ -1365,7 +1394,7 @@ function App() {
       closed = true;
       wsRef.current?.close();
     };
-  }, [authenticated, subscribe, appendTimelineError, updateQueue]);
+  }, [authenticated, subscribe, appendTimelineError, updateQueue, refreshProfiles]);
   const applyEvent = (event: TimelineEvent) => {
     if (event.method === "thread/goal/updated" || event.method === "thread/goal/cleared") {
       if (selectedThreadRef.current) goalControlsRef.current.receiveEvent(event, selectedThreadRef.current);
@@ -1633,9 +1662,10 @@ function App() {
     readyThreadRef.current = null;
     if (!selected || !authenticated) return;
     setEditingLastMessage(null);
-    setInput(branchDraftRef.current?.threadId === selected ? branchDraftRef.current.text : "");
+    const draft = branchDraftRef.current?.threadId === selected ? branchDraftRef.current : null;
+    setInput(draft?.text ?? "");
     branchDraftRef.current = null;
-    clearAttachments();
+    if (!draft?.keepAttachments) clearAttachments();
     setQueuedTurns([]);
     if (freshThreadRef.current === selected) {
       freshThreadRef.current = null;
@@ -1648,6 +1678,7 @@ function App() {
     api<Snapshot>(`/api/threads/${encodeURIComponent(selected)}`)
       .then((value) => {
         if (cancelled || selectedThreadRef.current !== selected) return;
+        if (value?.thread?.id !== selected || !Array.isArray(value.items)) throw new Error("线程数据格式无效，请重新加载");
         readyThreadRef.current = selected;
         setSnapshot(value);
         setRequests(value.pendingRequests ?? []);
@@ -1667,6 +1698,7 @@ function App() {
   }, [selected, authenticated, subscribe, clearAttachments]);
   useEffect(() => {
     setBranchTarget((current) => current?.threadId === selected ? current : null);
+    setContinueFrom((id) => id === selected ? id : null);
   }, [selected]);
   useEffect(() => {
     const frame = requestAnimationFrame(updateMessageNavigation);
@@ -1734,6 +1766,7 @@ function App() {
       (!text && attachments.length === 0) ||
       activeUpload.current ||
       !selected ||
+      snapshot?.thread.id !== selected ||
       !wsRef.current ||
       wsRef.current.readyState !== WebSocket.OPEN
     )
@@ -1805,6 +1838,7 @@ function App() {
     model?: string;
     sandbox?: string;
     approvalPolicy?: string;
+    profile?: "api" | "official";
   }) => {
     const value = await api<Snapshot>("/api/threads", {
       method: "POST",
@@ -1812,6 +1846,10 @@ function App() {
     });
     setArchivedThreads(false);
     setSelectedArchived(false);
+    if (!value?.thread?.id || !Array.isArray(value.items)) throw new Error("未收到新线程信息");
+    setThreadModels((items) => ({ ...items, [value.thread.id]: options.model ?? "" }));
+    setRequests(value.pendingRequests ?? []);
+    setActiveTurnId(value.thread.activeTurnId ?? null);
     freshThreadRef.current = value.thread.id;
     setSnapshot(value);
     setThreads((items) => [value.thread, ...items]);
@@ -1819,14 +1857,15 @@ function App() {
     setDrawerOpen(false);
     setNewThreadOpen(false);
   };
-  const openFork = (fork: Snapshot, sourceId: string, draft = "") => {
+  const openFork = (fork: Snapshot, sourceId: string, draft = "", continuation?: ContinuationInput) => {
     setThreads((current) => [fork.thread, ...current.filter((thread) => thread.id !== fork.thread.id)]);
-    setThreadModels((current) => ({ ...current, [fork.thread.id]: current[sourceId] ?? defaultModel }));
-    setExecutionSettings((current) => current[sourceId] ? { ...current, [fork.thread.id]: { ...current[sourceId] } } : current);
+    setThreadModels((current) => ({ ...current, [fork.thread.id]: continuation ? continuation.model ?? "" :
+      current[sourceId] ?? (fork.thread.profile === "official" ? "" : defaultModel) }));
+    if (!continuation) setExecutionSettings((current) => current[sourceId] ? { ...current, [fork.thread.id]: { ...current[sourceId] } } : current);
     // A slow fork request must not pull the user back from another conversation.
     if (selectedThreadRef.current !== sourceId) return;
     freshThreadRef.current = fork.thread.id;
-    branchDraftRef.current = { threadId: fork.thread.id, text: draft };
+    branchDraftRef.current = { threadId: fork.thread.id, text: draft, keepAttachments: Boolean(continuation) };
     selectedThreadRef.current = fork.thread.id;
     pendingSendRef.current = null;
     setArchivedThreads(false); setSelectedArchived(false);
@@ -1848,6 +1887,7 @@ function App() {
     wsRef.current?.send(
       JSON.stringify({
         type: "respond_request",
+        threadId: selected,
         requestId: request.id,
         response,
       }),
@@ -1875,8 +1915,12 @@ function App() {
   if (!authenticated) return <Login onLogin={() => setAuthenticated(true)} />;
   const currentThread =
     snapshot?.thread ?? threads.find((thread) => thread.id === selected);
+  const continueBlocked = selectedArchived ? "请先恢复归档线程" :
+    turnIsActive || snapshot?.compaction === "running" || queuedTurns.length || requests.length
+      ? "请先结束当前任务并处理排队指令和待处理请求" :
+    editingLastMessage || uploading || busy ? "请先完成消息编辑、发送或上传" : undefined;
   const currentModelLabel =
-    models.find((entry) => entry.model === selectedModel)?.displayName ??
+    activeModels.find((entry) => entry.model === selectedModel)?.displayName ??
     (selectedModel || currentThread?.model || "Codex");
   const lastUserItem = snapshot ? [...snapshot.items].reverse().find((item) => item.kind === "user") : undefined;
   const timelineStart = snapshot
@@ -1972,6 +2016,11 @@ function App() {
         </header>
         <div className="thread-meta">
           <StatusPill status={currentThread?.status ?? "unknown"} />
+          {currentThread && <button className={`profile-pill ${currentThread.profile === "official" ? "official" : "api"}`}
+            disabled={!snapshot} title="切换账号续聊" aria-label={`切换账号续聊，当前为${currentThread.profile === "official" ? "官方账号" : "API 账号"}`}
+            onClick={() => setContinueFrom(currentThread.id)}>
+            {currentThread.profile === "official" ? "官方账号" : "API 账号"}<ArrowRightLeft size={12} />
+          </button>}
           <span className="meta-divider" />
           <span title="Codex 当前运行模型">{snapshot?.thread.runtimeSettings?.model ?? snapshot?.thread.model ?? currentModelLabel}</span>
           {snapshot?.thread.runtimeSettings?.effort && <span>{snapshot.thread.runtimeSettings.effort}</span>}
@@ -2185,12 +2234,12 @@ function App() {
                     }}
                   >
                     <option value="">Codex 默认</option>
-                    {models.map((model) => <option key={model.id} value={model.model}>{model.displayName}</option>)}
+                    {activeModels.map((model) => <option key={model.id} value={model.model}>{model.displayName}</option>)}
                   </select>
                 </label>
                 <ExecutionSettingsMenu
                   threadId={selected}
-                  models={models}
+                  models={activeModels}
                   model={selectedModel || snapshot?.thread.runtimeSettings?.model || snapshot?.thread.model || ""}
                   value={selected ? executionSettings[selected] ?? {} : {}}
                   disabled={!selected || Boolean(editingLastMessage)}
@@ -2249,7 +2298,20 @@ function App() {
           onCollapse={() => setRightSidebarCollapsed(true)}
         />
       </aside>
-      {threadActionsOpen && snapshot && <ThreadActions thread={snapshot.thread} archived={selectedArchived} onClose={() => setThreadActionsOpen(false)} onAction={async (action, name) => {
+      {continueFrom && snapshot?.thread.id === continueFrom && <ContinueDialog key={continueFrom}
+        thread={snapshot.thread} profiles={profiles} models={selectedProfile === "api" ? officialModels : models}
+        blocked={continueBlocked} onClose={() => setContinueFrom(null)} onContinue={async (options) => {
+          const fork = await api<Snapshot>(`/api/threads/${encodeURIComponent(continueFrom)}/continue`, {
+            method: "POST", body: JSON.stringify(options),
+          });
+          if (!fork?.thread?.id || fork.thread.id === continueFrom || fork.thread.profile !== options.profile || !Array.isArray(fork.items)) {
+            throw new Error("未收到目标账号的会话，请刷新列表检查");
+          }
+          openFork(fork, continueFrom, input, options);
+        }} />}
+      {threadActionsOpen && snapshot && <ThreadActions thread={snapshot.thread} archived={selectedArchived}
+        onContinue={() => { setThreadActionsOpen(false); setContinueFrom(snapshot.thread.id); }}
+        onClose={() => setThreadActionsOpen(false)} onAction={async (action, name) => {
         const id = snapshot.thread.id;
         if (action === "fork") { const fork = await api<Snapshot>(`/api/threads/${encodeURIComponent(id)}/fork`, { method: "POST", body: "{}" }); openFork(fork, id); }
         else { await api(`/api/threads/${encodeURIComponent(id)}/${action}`, { method: action === "name" ? "PATCH" : "POST", body: JSON.stringify(action === "name" ? { name } : {}) }); if (action === "archive") { setSelected(null); setSnapshot(null); setThreads((threads) => threads.filter((thread) => thread.id !== id)); } if (action === "unarchive") { setArchivedThreads(false); setSelectedArchived(false); } if (action === "name") setSnapshot((current) => current?.thread.id === id ? { ...current, thread: { ...current.thread, title: name! } } : current); }
@@ -2262,8 +2324,9 @@ function App() {
       {newThreadOpen && (
         <NewThreadDialog
           initialPath={currentThread?.cwd}
-          models={models}
+          models={[...models, ...officialModels]}
           defaultModel={defaultModel}
+          profiles={profiles}
           onClose={() => setNewThreadOpen(false)}
           onCreate={createThread}
         />
@@ -2271,6 +2334,7 @@ function App() {
       {settingsOpen && (
         <SettingsDialog
           theme={theme}
+          profiles={profiles}
           models={models}
           defaultModel={defaultModel}
           onThemeChange={setTheme}

@@ -64,17 +64,17 @@ OpenAI Docs 在当前网络环境下无法直接抓取正文，官方页面可�
 │ HTTP API / WebSocket Gateway │
 │ Auth + Session               │
 │ Project Policy               │
-│ Codex Adapter                │
+│ Profile Router + Codex Adapter│
 │ Event Store / Replay Buffer  │
 │ Process Supervisor           │
 └──────────────┬───────────────┘
                │ stdin/stdout JSONL
-┌──────────────▼───────────────┐
-│ codex app-server              │
-│ codex app-server --listen    │
-│ stdio://                      │
-└──────────────┬───────────────┘
-               │
+       ┌───────┴────────┐
+       ▼                ▼
+  API app-server    官方 app-server
+  现有配置目录       独立 CODEX_HOME
+                   Clash HTTP 代理
+       └───────┬────────┘
                ▼
        项目目录 / Git / Shell
 ```
@@ -83,7 +83,9 @@ OpenAI Docs 在当前网络环境下无法直接抓取正文，官方页面可�
 
 Daemon 是唯一允许接触浏览器的进程，也是唯一直接启动和管理 `codex app-server` 的进程。前端不能直接打开 app-server 的 stdio、Unix socket 或 WebSocket。
 
-第一版默认每个 Daemon 管理一个 app-server 进程。它可以服务多个线程，但所有线程共享同一个 Codex 登录环境和 `CODEX_HOME`。若以后需要不同账号或不同 `CODEX_HOME`，再扩展为 `Profile -> AppServerProcess` 映射，不在第一版引入。
+Daemon 按账号 Profile 管理 app-server。`api` Profile 沿用服务用户当前的 Codex 配置和 `CODEX_HOME`，保证已有 API Provider、线程和设置继续使用。`official` Profile 使用独立的 `CODEX_HOME`，通过 app-server 的 ChatGPT 设备码登录。线程列表合并两个 Profile，线程摘要带有归属 Profile，后续读写按线程归属转发。两个 app-server 都只经由 daemon 的 stdio 管理。
+
+官方 Profile 的网络环境仅传给它自己的 Codex 子进程。`CODEX_OFFICIAL_PROXY_URL` 可设置 HTTP 代理地址；代理地址和官方账号令牌不写入仓库或前端。daemon 根据 `CODEX_CONSOLE_DATA_DIR` 将官方 Profile 数据保存在仓库之外。官方登录通过 `account/login/start` 获取设备码并跳转到官方验证页，一次性验证码只在本机浏览器短暂展示。
 
 ### 3.2 监听地址
 
@@ -244,6 +246,8 @@ Goal 状态独立于 Turn。daemon 的认证 `GET/PATCH/DELETE /api/threads/:thr
 
 浏览器只在 `localStorage` 保存最近的未归档线程 ID，不缓存对话正文。登录恢复后并行读取该线程与列表；已不存在的保存线程回退到可用最近线程，临时服务器错误不静默切换线程。WebSocket 只在 HTTP 历史就绪后订阅，避免启动时重复加载同一历史；仅接管/加载运行设置的 `thread/resume` 使用 `excludeTurns=true`，不重复传输历史。超长线程的完整历史读取仍可能增加单个线程打开的延迟，与首屏索引瓶颈分开处理。
 
+跨账号续聊使用已鉴权的 `POST /api/threads/:threadId/continue`。请求只接受目标 `profile`、可选 `model` 和 `recentTurns`（1、10、30，省略时取全部）。原生分页会话可能依赖原账号数据库中的上游分支，不能直接在另一账号恢复同一个 ID。daemon 在原线程操作锁内检查运行状态、排队、压缩及待处理请求，读取原账号的问答。分页线程取 `thread/turns/list` 的 summary 视图，老线程取 `thread/read`。只导出用户文本和可见最终回复，在私有临时目录生成独立的 legacy 格式问答记录，由目标账号通过 `thread/fork` 创建新 ID。成功或失败均清理临时文件。原线程及原生存储保持不变。下次用户主动发送消息时才使用新账号进行对话。工作目录经 realpath 确认。新会话采用按需审批，已知只读会话保持只读，其他会话采用工作区可写沙箱。
+
 时间线消息通过稳定的 `turnId` 关联原生轮次，历史快照与实时 Item 通知均保留关联。用户消息和最终回复旁提供分支入口：默认分别选择本轮之前或之后；对话框明确分支以整轮为边界，不能截断某轮内部的工具调用。`POST /api/threads/:threadId/fork` 接受互斥的 `beforeTurnId`（不包含本轮）或 `lastTurnId`（包含本轮），空对象仍复制全部历史。仅使用 Codex 原生 `thread/fork`，不改写 rollout 文件、不截断原线程；未知位置或不支持的协议明确失败，不回退为复制全部历史。通过 `deferGoalContinuation=true` 防止复制目标后自动开始执行。创建前沿用活动检查和每线程操作串行锁；有活动 Turn、压缩或排队指令时等待结束。新分支继承界面模型与下一轮设置，打开后定位末尾；在本轮之前分支时只将本轮首条用户消息文字作为未发送草稿，附件需重新添加。分支共享当前文件系统，既不复制项目文件，也不回退文件修改。
 
 排队指令保存完整附件和下一轮执行设置。队列编辑/删除/排序与 drain、Turn 发送共用每线程串行锁，排序验证全部 ID 严格匹配，已发出的指令不能修改。此队列只属于本 daemon，明确不代表其他 CLI 的原生队列。归档、分支与压缩有活动检查；打开归档记录不恢复它，恢复是独立操作。上下文压缩占用健康接口的 `turnOperations`，防止空闲部署重启打断它。
@@ -378,6 +382,9 @@ POST /api/auth/logout
 GET  /api/auth/me
 
 GET    /api/models
+GET    /api/models?profile=api|official
+GET    /api/profiles
+POST   /api/profiles/official/login/start
 POST   /api/models/custom
 DELETE /api/models/custom
 
@@ -393,6 +400,8 @@ GET  /api/fs/server-directories?path=
 POST /api/fs/server-directories
 GET  /api/fs/content?path=
 GET  /api/fs/raw?path=
+POST /api/fs/video-preview?path=
+GET  /api/fs/video-preview?path=
 GET  /api/fs/word-preview?path=
 GET  /api/fs/presentation-preview?path=
 POST /api/commands
@@ -403,6 +412,7 @@ GET  /api/threads/:threadId
 POST /api/threads
 POST /api/threads/:threadId/resume
 POST /api/threads/:threadId/fork
+POST /api/threads/:threadId/continue
 POST /api/threads/:threadId/archive
 ```
 
@@ -420,9 +430,11 @@ type ApiResponse<T> =
 
 Office 预览会在加载阅读器模块时并行请求转换。daemon 验证鉴权、文件路径、类型和可读权限后按源文件标识及修改时间合并同版本转换，并在转换结束后再次检查源版本。成功的结果只缓存在内存中，最长 15 分钟，最多 24 份且总计不超过 96 MiB；缓存命中不占用转换槽。
 
-### 8.2 WebSocket 客户端动作
-
 上传在读取请求体前校验会话。两个入口以流式方式写入目标目录下的私有临时文件，不设应用层文件大小上限；完整接收后才创建最终文件名，且不覆盖同名文件。浏览器按已发送字节显示进度，收到保存确认后才标记完成。空闲部署也会等待活动上传。
+
+本地视频优先用浏览器直接播放；原文件和兼容版本均通过已鉴权的字节范围接口支持拖动进度。按需转换只接收已规范化且格式允许的本机文件，用 FFmpeg 固定解封装器，不访问网络。兼容结果最多缓存两份、15 分钟，转换期间不会自动部署重启。
+
+### 8.2 WebSocket 客户端动作
 
 ```ts
 type ClientAction =

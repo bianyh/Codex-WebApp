@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { Cpu, Moon, Palette, Plus, Settings, Sun, Trash2, X } from "lucide-react";
+import { OfficialAccount, type ProfileControls } from "./OfficialAccount";
 import type { ModelOption, ThemeMode } from "./types";
 
 export function SettingsDialog({
+  profiles,
   theme,
   models,
   defaultModel,
@@ -12,6 +14,7 @@ export function SettingsDialog({
   onDeleteCustomModel,
   onClose,
 }: {
+  profiles: ProfileControls;
   theme: ThemeMode;
   models: ModelOption[];
   defaultModel: string;
@@ -74,6 +77,7 @@ export function SettingsDialog({
           </button>
         </header>
         <div className="settings-body">
+          <OfficialAccount profiles={profiles} />
           <section className="settings-section">
             <div className="settings-section-title">
               <Palette size={16} />
@@ -91,7 +95,7 @@ export function SettingsDialog({
           <section className="settings-section">
             <div className="settings-section-title">
               <Cpu size={16} />
-              <div><strong>默认模型</strong><span>新对话与未单独选择模型的对话</span></div>
+              <div><strong>默认模型</strong><span>适用于 API 账号的新对话和未指定模型的对话</span></div>
             </div>
             <label className="settings-select-label">
               <select value={defaultModel} onChange={(event) => onDefaultModelChange(event.target.value)}>
@@ -106,7 +110,7 @@ export function SettingsDialog({
           <section className="settings-section settings-section-stack">
             <div className="settings-section-title">
               <Cpu size={16} />
-              <div><strong>自定义模型</strong><span>添加 Codex 模型提供商支持的模型名</span></div>
+              <div><strong>自定义模型</strong><span>添加 API 提供商支持的模型名</span></div>
             </div>
             <div className="custom-model-editor">
               <div className="custom-model-fields">

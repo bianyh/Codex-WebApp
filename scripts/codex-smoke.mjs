@@ -9,17 +9,23 @@ import { createInterface } from "node:readline";
 import argon2 from "argon2";
 import { WebSocket } from "ws";
 
+// Keep the local mock independent of a running dual-profile daemon.
+delete process.env.CODEX_OFFICIAL_PROXY_URL;
+delete process.env.CODEX_OFFICIAL_HOME;
+delete process.env.CODEX_SQLITE_HOME;
 const root = await mkdtemp(path.join(tmpdir(), "codex-console-smoke-"));
 const home = path.join(root, "codex");
 await mkdir(home);
 let requests = 0;
 let nextProviderDelay = 0;
+let lastProviderBody = "";
 const provider = createServer(async (request, response) => {
   if (!request.url.endsWith("/responses")) {
     response.writeHead(404).end();
     return;
   }
-  for await (const _chunk of request) {}
+  lastProviderBody = "";
+  for await (const chunk of request) lastProviderBody += chunk;
   const providerDelay = nextProviderDelay; nextProviderDelay = 0;
   if (providerDelay) await new Promise((resolve) => setTimeout(resolve, providerDelay));
   requests += 1;
@@ -134,11 +140,11 @@ try {
   const { CodexProcess } = await import("../apps/daemon/src/codex.ts");
   adapter = new CodexProcess();
   await adapter.start();
-  const replay = async (threadId) => {
+  const replay = async (threadId, instance = adapter) => {
     const events = [];
-    const unsubscribe = adapter.onEvent((event) => events.push(event));
+    const unsubscribe = instance.onEvent((event) => events.push(event));
     try {
-      const started = await adapter.startTurn(threadId, { text: "Revised message without tools", attachments: [] });
+      const started = await instance.startTurn(threadId, { text: "Revised message without tools", attachments: [] });
       const deadline = Date.now() + 20000;
       while (Date.now() < deadline) {
         const completed = events.find((event) => event.sourceMethod === "turn/completed" && event.event.turn.id === started.turn.id);
@@ -183,6 +189,38 @@ try {
     await replay(emptyBranch.thread.id);
   }
   console.log("Exact before/after-turn and first-turn branches: paginated and legacy passed; originals preserved");
+  const { withConversationTranscript } = await import("../apps/daemon/src/profileContinuation.ts");
+  const otherHome = path.join(root, "second-profile");
+  await mkdir(otherHome, { mode: 0o700 });
+  await writeFile(path.join(otherHome, "config.toml"), `model = "other-model"
+model_provider = "other"
+[model_providers.other]
+name = "Second local smoke provider"
+base_url = "http://127.0.0.1:${providerPort}/v1"
+wire_api = "responses"
+requires_openai_auth = false
+`, { mode: 0o600 });
+  const other = new CodexProcess({ environment: { ...process.env, CODEX_HOME: otherHome }, quiet: true });
+  try {
+    const before = requests;
+    const history = await adapter.conversationTurns(thread.id);
+    const continued = await withConversationTranscript(root, root, history, adapter.version,
+      (source) => other.forkFromTranscript(source, root, undefined, true));
+    assert.notEqual(continued.thread.id, thread.id);
+    assert.equal(continued.thread.runtimeSettings.modelProvider, "other");
+    assert.equal(continued.items.filter((item) => item.kind === "user").length, 2);
+    assert.equal(requests, before);
+    await other.stop();
+    await other.start();
+    await replay(continued.thread.id, other);
+    assert.ok(lastProviderBody.includes("Say hello without tools"));
+    const expected = history.flatMap((turn) => turn.items.filter((item) => item.type === "agentMessage").map((item) => item.text));
+    assert.equal(expected.length, 2);
+    for (const answer of expected) assert.ok(lastProviderBody.includes(answer), "Prior reply missing from continued request");
+    assert.equal((await other.readThread(continued.thread.id)).items.filter((item) => item.kind === "user").length, 3);
+    assert.equal((await adapter.readThread(thread.id)).items.filter((item) => item.kind === "user").length, 2);
+    console.log("Cross-profile history, target provider, restart and continued model context: passed");
+  } finally { await other.stop(); }
   await adapter.stop();
   const dataDir = path.join(root, "console-state");
   await mkdir(dataDir);
@@ -212,6 +250,11 @@ try {
     assert.equal(response.ok, true, `${url}: ${result.error?.message}`);
     return result.data;
   };
+  const continueUrl = `${base}/api/threads/${thread.id}/continue`;
+  const postContinuation = (body, headers) => fetch(continueUrl, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  assert.equal((await postContinuation({ profile: "official" })).status, 401);
+  assert.equal((await postContinuation({ profile: "official", path: "/unexpected" }, { cookie })).status, 400);
+  assert.equal((await postContinuation({ profile: "api" }, { cookie })).status, 409);
   const control = await http("/api/threads", "POST", { cwd: root, model: "smoke-model", approvalPolicy: "never", sandbox: "read-only" });
   const controlId = control.thread.id;
   const controlEvents = [];

@@ -27,6 +27,7 @@ official codex app-server -> local projects and tools
 - The official Codex CLI installed and logged in for the same user that runs the daemon.
 - Git.
 - Optional: LibreOffice Writer for `.doc` and `.docx` previews, and LibreOffice Impress for `.ppt` and `.pptx` previews. PDF previews do not require LibreOffice.
+- Optional: FFmpeg with H.264 (`libx264`) and AAC encoders for video compatibility playback. Native browser playback does not require FFmpeg.
 - A network path from your phone to the server: local LAN, Tailscale, VPN, or an HTTPS reverse proxy.
 
 ## Manual Installation
@@ -70,8 +71,11 @@ Configuration is supplied through environment variables:
 | `CODEX_CONSOLE_DATA_DIR` | `~/.local/state/codex-console` | Password hash, session state, and uploaded attachments. |
 | `CODEX_CWD` | daemon startup directory | Default working directory for new threads and Codex. |
 | `CODEX_COMMAND` | `codex` | Codex executable. Use an absolute path with version managers. |
+| `CODEX_OFFICIAL_PROXY_URL` | unset | HTTP proxy for the isolated official ChatGPT Codex profile, such as a local Clash HTTP proxy. It is passed only to that Codex process. |
+| `CODEX_OFFICIAL_HOME` | `$CODEX_CONSOLE_DATA_DIR/profiles/official/codex-home` | Optional isolated Codex data directory for official-account login and threads. Keep it outside the repository. |
 | `CODEX_CONSOLE_SHELL` | `$SHELL` or `/bin/bash` | Shell executable used by the direct command window. |
 | `CODEX_CONSOLE_LIBREOFFICE` | `libreoffice` | Optional LibreOffice executable used for Word and PowerPoint previews; use its absolute path if it is not on the daemon's `PATH`. |
+| `CODEX_CONSOLE_FFMPEG` | `ffmpeg` | Optional FFmpeg executable used for video compatibility playback. |
 | `CODEX_CONSOLE_SESSION_DAYS` | `7` | Session lifetime in days. |
 | `LOG_LEVEL` | `info` | Fastify log level. |
 
@@ -88,6 +92,8 @@ The new-thread dialog and Files panel can navigate to any server path available 
 
 PDF links such as `report.pdf#page=5` open at page 5. Scroll up or down to browse pages continuously. Use `−` and `+`, or hold Ctrl while scrolling over the document to zoom continuously around the pointer. Click the percentage to fit the width again. The viewer redraws visible content at the new scale instead of stretching the old bitmap.
 
+Open a video from Files or a conversation link to play it in the preview. Browser-supported files, typically MP4 or WebM with supported codecs, play directly and can seek without downloading the whole file first. If the browser cannot decode the original, choose **兼容播放** to generate a temporary H.264/AAC MP4 locally with FFmpeg (up to 720p, one conversion at a time, with a three-minute timeout). The download button always returns the original.
+
 Word and PowerPoint share the viewer and convert to PDF locally. The first conversion runs while the PDF reader loads; simultaneous requests for the same unchanged file share the conversion. Reopening an unchanged file can reuse a result held in server memory for up to 15 minutes, with no preview cache written to disk. Input is limited to 25 MiB, the result to 50 MiB and conversion to 25 seconds. Text retained in the preview can be selected and copied; text inside images is not recognized. Available server fonts can affect layout. PowerPoint previews are static; animations, transitions, and embedded audio/video do not play. The download button still returns the original file.
 
 ### Custom models and providers
@@ -95,6 +101,10 @@ Word and PowerPoint share the viewer and convert to PDF locally. The first conve
 The Settings dialog can store additional model identifiers that are not returned by the installed Codex version's `model/list` response. Custom entries are saved in the daemon state outside the repository and appear in the default-model, new-thread, and composer selectors on every device.
 
 The WebApp stores only the model identifier and an optional display name. It passes the identifier unchanged through the local app-server's `thread/start` and `turn/start` requests. Configure third-party API base URLs, providers, and credentials in the local Codex CLI configuration supported by your installed Codex version. Do not enter API keys in the model-name field or store them in WebApp state. A custom name does not make an unsupported provider available by itself; the local Codex configuration must already be able to resolve it.
+
+New threads can use either the existing API profile or a separate official ChatGPT profile. Set `CODEX_OFFICIAL_PROXY_URL` in the service environment to a local HTTP proxy that can reach the official authentication service, then start device-code login from the new-thread dialog. The official profile receives its own `CODEX_HOME` under the daemon data directory by default. It does not read API keys or base URLs inherited from the service environment, and its proxy settings do not alter the existing API profile. Existing API threads remain assigned to the API profile.
+
+To continue a conversation under the other profile, select the account badge above the messages or open the thread actions menu. Choose all turns or the last 1, 10, or 30 turns, then select a target model. The app creates a separate thread in the same directory and keeps the original thread intact. Only the text of questions and visible final answers carries over. Reattach any files or images you need. Tool logs, goals, and queued instructions stay in the original thread. When you send a message, the selected history becomes context for the new provider. Check it for sensitive information first.
 
 ### Workspace commands
 

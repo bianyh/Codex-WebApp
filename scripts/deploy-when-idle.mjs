@@ -8,7 +8,7 @@ import { artifactFingerprint, validateBuildManifest } from "./build-manifest.mjs
 export function isIdleHealth(response) {
   const state = response?.data;
   return response?.ok === true && state?.ok === true && state.appServer === "ready" && state.activeThreads === 0 &&
-    [state.activeCommands, state.activeUploads, state.queuedTurns, state.pendingRequests, state.turnOperations].every((count) => count === undefined || count === 0);
+    [state.activeCommands, state.activeUploads, state.activeVideoConversions, state.queuedTurns, state.pendingRequests, state.turnOperations].every((count) => count === undefined || count === 0);
 }
 
 export async function waitForIdle({ readHealth, sleep, requiredSamples = 6, onState = () => {} }) {
@@ -27,7 +27,7 @@ export async function prepareRelease(buildDir, release, repo) {
   await cp(buildDir, release, { recursive: true, errorOnExist: true, force: false });
   await chmod(release, 0o700);
   await cp(path.join(repo, "package.json"), path.join(release, "package.json"));
-  await symlink(path.join(repo, "node_modules"), path.join(release, "node_modules"));
+  await symlink(await realpath(path.join(repo, "node_modules")), path.join(release, "node_modules"));
 }
 
 async function run(command, args) {
@@ -41,10 +41,16 @@ async function run(command, args) {
   });
 }
 
-export function deploymentEnvironment(environment, { current, revision, codexCommand }) {
+export function deploymentEnvironment(environment, { current, revision, codexCommand, officialProxy }) {
   if (codexCommand !== undefined && (!path.isAbsolute(codexCommand) || /[\r\n\0]/.test(codexCommand))) throw new Error("Codex command must be an absolute executable path");
   const cleaned = environment.replace(/^CODEX_CONSOLE_(RELEASE_DIR|BUILD_REVISION)=.*\n?/gm, "");
-  const base = codexCommand ? cleaned.replace(/^CODEX_COMMAND=.*\n?/gm, "") : cleaned;
+  let base = codexCommand ? cleaned.replace(/^CODEX_COMMAND=.*\n?/gm, "") : cleaned;
+  if (officialProxy !== undefined) {
+    if (/[\r\n\0]/.test(officialProxy) || !URL.canParse(officialProxy) || !["http:", "https:"].includes(new URL(officialProxy).protocol)) {
+      throw new Error("The official profile requires an HTTP proxy URL");
+    }
+    base = base.replace(/^CODEX_OFFICIAL_PROXY_URL=.*\n?/gm, "").trimEnd() + `\nCODEX_OFFICIAL_PROXY_URL=${JSON.stringify(officialProxy)}\n`;
+  }
   return base.trimEnd() + `\nCODEX_CONSOLE_RELEASE_DIR=${current}\nCODEX_CONSOLE_BUILD_REVISION=${revision}\n` + (codexCommand ? `CODEX_COMMAND=${JSON.stringify(codexCommand)}\n` : "");
 }
 
@@ -92,6 +98,9 @@ async function deploy() {
   const readRoot = async () => (await fetch(`http://127.0.0.1:${configuredPort}/`, { signal: AbortSignal.timeout(5000) })).ok;
   const sleep = () => new Promise((resolve) => setTimeout(resolve, 5000));
   const current = path.join(stateDir, "current");
+  const officialProxy = process.env.CODEX_CONSOLE_DEPLOY_OFFICIAL_PROXY;
+  const updatedEnvironment = deploymentEnvironment(environment, { current, revision, codexCommand, officialProxy });
+  const checkOfficial = /^CODEX_OFFICIAL_PROXY_URL=(?!\s*(?:""|'')?\s*$).+/m.test(updatedEnvironment);
   let previous;
   try { previous = await realpath(current); } catch {}
   const log = (message) => console.log(`${new Date().toISOString()} ${message}`);
@@ -109,9 +118,11 @@ async function deploy() {
   await mkdir(path.join(stateDir, "backups"), { recursive: true, mode: 0o700 });
   await writeFile(path.join(stateDir, "backups", `${suffix}.environment`), environment, { mode: 0o600 });
   await writeFile(path.join(stateDir, "backups", `${suffix}.service`), originalUnit, { mode: 0o600 });
-  const escapedRepo = repo.replaceAll("%", "%%").replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-  const unit = unitTemplate.replace("[Unit]\n", `[Unit]\nRequiresMountsFor="${escapedRepo}"\n`);
-  const updatedEnvironment = deploymentEnvironment(environment, { current, revision, codexCommand });
+  const mounts = [repo, await realpath(path.join(release, "node_modules"))].map((dir) => {
+    if (/[\r\n]/.test(dir)) throw new Error("Invalid service path");
+    return '"' + dir.replaceAll("%", "%%").replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
+  });
+  const unit = unitTemplate.replace("[Unit]\n", `[Unit]\nRequiresMountsFor=${mounts.join(" ")}\n`);
   const installFile = async (filename, content) => {
     const temporary = `${filename}.${suffix}.tmp`;
     await writeFile(temporary, content, { mode: 0o600 });
@@ -129,6 +140,7 @@ async function deploy() {
         const health = await readHealth();
         if (health.ok && health.data?.appServer === "ready" && (!expectedRevision || health.data.buildRevision === expectedRevision)) {
           if (expectedRevision && process.env.CODEX_CONSOLE_EXPECTED_VERSION && health.data.codexVersion !== process.env.CODEX_CONSOLE_EXPECTED_VERSION) throw new Error("Unexpected Codex version");
+          if (expectedRevision && checkOfficial && (health.data.officialAppServer !== "ready" || health.data.officialCodexVersion !== health.data.codexVersion)) throw new Error("Official app-server is not ready");
           return health.data;
         }
       } catch {}
@@ -146,7 +158,7 @@ async function deploy() {
     const health = await verify(revision);
     if (!(await readRoot())) throw new Error("Web page health check failed");
     await run("systemctl", ["--user", "is-enabled", service]);
-    const result = { status: "deployed", revision, codexVersion: health.codexVersion, release, completedAt: new Date().toISOString() };
+    const result = { status: "deployed", revision, codexVersion: health.codexVersion, officialAppServer: health.officialAppServer, release, completedAt: new Date().toISOString() };
     await writeFile(path.join(stateDir, "result.json"), JSON.stringify(result, null, 2) + "\n", { mode: 0o600 });
     log(`Deployment verified: ${revision}; Codex ${health.codexVersion}`);
   } catch (error) {

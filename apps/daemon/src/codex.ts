@@ -203,9 +203,18 @@ export class CodexProcess {
   private _version = "unknown";
   private _capabilities: AdapterCapabilities = { codexVersion: "unknown", methods: [], supportsSteer: true, supportsApprovals: true, supportsDiff: true, supportsPlan: true };
 
+  constructor(private readonly options: {
+    environment?: NodeJS.ProcessEnv;
+    args?: string[];
+    prepare?: () => Promise<void>;
+    quiet?: boolean;
+  } = {}) {}
+
   get version(): string { return this._version; }
   get capabilities(): AdapterCapabilities { return this._capabilities; }
   get pid(): number | undefined { return this.child?.pid; }
+  get activeThreadIds(): string[] { return [...this.activeTurns.keys()]; }
+  get pendingCount(): number { return this.pendingRequests.size; }
   getPendingRequests(threadId: string): PendingRequest[] { return [...this.pendingRequests.values()].filter((entry) => entry.threadId === threadId).map((entry) => entry.request); }
   activeTurnId(threadId: string): string | undefined {
     return this.activeTurns.get(threadId);
@@ -231,15 +240,23 @@ export class CodexProcess {
   onEvent(listener: Listener): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
 
   async start(): Promise<void> {
-    if (this.child && !this.child.killed) return;
     if (this.starting) return this.starting;
+    if (this.child && !this.child.killed) return;
     this.stopping = false;
-    this.starting = new Promise((resolve, reject) => {
-      const child = spawn(config.codexCommand, ["app-server", "--listen", "stdio://"], { cwd: config.codexCwd, env: process.env });
+    this.starting = this.launch().finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  private async launch(): Promise<void> {
+    await this.options.prepare?.();
+    if (this.stopping) throw new Error("Codex app-server stopped");
+    return new Promise((resolve, reject) => {
+      const child = spawn(config.codexCommand, ["app-server", "--listen", "stdio://", ...this.options.args ?? []], { cwd: config.codexCwd, env: this.options.environment ?? process.env });
       this.child = child;
       const rl = createInterface({ input: child.stdout });
       rl.on("line", (line) => this.handleLine(line));
-      child.stderr.on("data", (chunk) => process.stderr.write(`[codex] ${String(chunk)}`));
+      if (this.options.quiet) child.stderr.resume();
+      else child.stderr.on("data", (chunk) => process.stderr.write(`[codex] ${String(chunk)}`));
       child.stdin.on("error", (error) => {
         if (!this.stopping) this.rejectAll(error);
       });
@@ -251,6 +268,7 @@ export class CodexProcess {
         if (!this.stopping) reject(error);
       });
       child.once("exit", (code, signal) => {
+        if (this.child !== child) return;
         this.child = null;
         this._version = "unknown";
         this.pendingRequests.clear();
@@ -281,9 +299,8 @@ export class CodexProcess {
             child.kill("SIGTERM");
           }
           reject(error);
-        }).finally(() => { this.starting = null; });
+        });
     });
-    return this.starting;
   }
 
   async stop(): Promise<void> {
@@ -453,7 +470,16 @@ export class CodexProcess {
     return { raw: { ...raw, turns: await this.readHistoryPages(threadId, "summary") }, summaryOnly: true };
   }
 
-  private async readHistoryPages(threadId: string, itemsView: HistoryView): Promise<unknown[]> {
+  async conversationTurns(threadId: string, recentTurns?: number): Promise<unknown[]> {
+    const info = await this.readThreadMetadata(threadId);
+    if (info.id !== threadId) throw new Error("源会话 ID 不匹配");
+    if (info.historyMode === "paginated") return this.readHistoryPages(threadId, "summary", recentTurns);
+    const { thread } = await this.request("thread/read", { threadId, includeTurns: true }) as { thread: { id: string; turns?: unknown[] } };
+    if (thread.id !== threadId || !Array.isArray(thread.turns)) throw new Error("无法读取原会话历史");
+    return recentTurns ? thread.turns.slice(-recentTurns) : thread.turns;
+  }
+
+  private async readHistoryPages(threadId: string, itemsView: HistoryView, recentTurns?: number): Promise<unknown[]> {
     const turns: unknown[] = [];
     let cursor: string | null = null;
     const seen = new Set<string>();
@@ -463,17 +489,19 @@ export class CodexProcess {
       if (timeout !== undefined && timeout <= 0) throw new Error("RPC timeout: thread/turns/list");
       let page: HistoryPage;
       try {
-        page = await this.request("thread/turns/list", { threadId, cursor, limit: itemsView === "full" ? 20 : 100, sortDirection: "asc", itemsView }, timeout) as HistoryPage;
+        const limit = recentTurns ? recentTurns - turns.length : itemsView === "full" ? 20 : 100;
+        page = await this.request("thread/turns/list", { threadId, cursor, limit, sortDirection: recentTurns ? "desc" : "asc", itemsView }, timeout) as HistoryPage;
       } catch (error) {
         if (cursor === null && turns.length === 0 && error instanceof Error && /not materialized yet/i.test(error.message)) return [];
         throw error;
       }
       if (Array.isArray(page.data)) turns.push(...page.data);
+      if (recentTurns && turns.length >= recentTurns) break;
       cursor = typeof page.nextCursor === "string" ? page.nextCursor : null;
       if (cursor && seen.has(cursor)) throw new Error("Codex 返回了重复的历史分页游标");
       if (cursor) seen.add(cursor);
     } while (cursor);
-    return turns;
+    return recentTurns ? turns.slice(0, recentTurns).reverse() : turns;
   }
 
   async startThread(input: { cwd?: string; model?: string; sandbox?: string; approvalPolicy?: string }): Promise<ThreadSnapshot> {
@@ -493,8 +521,18 @@ export class CodexProcess {
 
   async forkThread(threadId: string, input: ThreadForkInput = {}): Promise<ThreadSnapshot> {
     const boundary = threadForkSchema.parse(input);
+    return this.createFork(threadId, boundary);
+  }
+
+  async forkFromTranscript(source: { threadId: string; path: string }, cwd: string, model?: string, readOnly = false) {
+    return this.createFork(source.threadId, {
+      path: source.path, cwd, model, approvalPolicy: "on-request", sandbox: readOnly ? "read-only" : "workspace-write",
+    });
+  }
+
+  private async createFork(threadId: string, options: Record<string, unknown>): Promise<ThreadSnapshot> {
     const result = await this.request("thread/fork", {
-      threadId, ...boundary, excludeTurns: true, deferGoalContinuation: true,
+      threadId, ...options, excludeTurns: true, deferGoalContinuation: true,
     }) as { thread: { id: string } };
     if (!result.thread?.id || result.thread.id === threadId) throw new Error("Codex 未返回有效的新分支");
     this.loadedThreads.add(result.thread.id);
@@ -554,7 +592,7 @@ export class CodexProcess {
     this.emit({ sourceMethod: "serverRequest/resolved", params: { requestId, threadId: pending?.threadId } });
   }
 
-  private async startIfNeeded(method: string): Promise<void> { if (!this.child && method !== "initialize") await this.start(); }
+  private async startIfNeeded(method: string): Promise<void> { if (method !== "initialize") await this.start(); }
   private async ensureLoaded(threadId: string): Promise<void> {
     if (this.loadedThreads.has(threadId)) return;
     const result = await this.request("thread/resume", { threadId, excludeTurns: true });

@@ -29,6 +29,8 @@ official codex app-server -> local projects and tools
 ## Features
 
 - Responsive Codex-style conversation UI for phones, tablets, and desktops.
+- Separate local API and official ChatGPT Codex profiles, with isolated official-account login through a locally configured proxy.
+- Continue a conversation under the other profile in a separate thread with all or selected recent text turns.
 - Password login with Argon2id password hashing and HttpOnly session cookies.
 - Create threads in any existing server directory, then resume, fork, archive, and switch between them.
 - Live Turn status, approval prompts, user-input requests, and external Codex activity detection.

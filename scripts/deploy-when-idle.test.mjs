@@ -6,6 +6,17 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 describe("deferred deployment", () => {
+  it("applies the official proxy only to the new release and preserves other network settings", async () => {
+    const { deploymentEnvironment } = await import("./deploy-when-idle.mjs");
+    const input = "HTTPS_PROXY=http://api.local\nCODEX_OFFICIAL_PROXY_URL=http://old.local\n";
+    const options = { current: "/new", revision: "next", officialProxy: "http://localhost:1234" };
+    const next = deploymentEnvironment(input, options);
+    expect(next).toContain('CODEX_OFFICIAL_PROXY_URL="http://localhost:1234"');
+    expect(next).not.toContain("old.local");
+    expect(next).toContain("HTTPS_PROXY=http://api.local");
+    expect(deploymentEnvironment(next, options)).toBe(next);
+    expect(() => deploymentEnvironment(input, { ...options, officialProxy: "http://local/\nEXTRA=x" })).toThrow();
+  });
   it("switches the pinned Codex command with the release while preserving unrelated settings", async () => {
     const { deploymentEnvironment, validateCodexCommand } = await import("./deploy-when-idle.mjs");
     const original = "CODEX_COMMAND=/old/codex\nCODEX_CWD=/project\nCODEX_CONSOLE_RELEASE_DIR=/old\nCODEX_CONSOLE_BUILD_REVISION=old\n";
@@ -61,7 +72,7 @@ describe("deferred deployment", () => {
     expect(isIdleHealth(ready)).toBe(true);
     expect(isIdleHealth(undefined)).toBe(false);
     expect(isIdleHealth({ ...ready, data: { ...ready.data, activeThreads: 1 } })).toBe(false);
-    for (const key of ["activeCommands", "activeUploads", "queuedTurns", "pendingRequests", "turnOperations"]) {
+    for (const key of ["activeCommands", "activeUploads", "activeVideoConversions", "queuedTurns", "pendingRequests", "turnOperations"]) {
       expect(isIdleHealth({ ...ready, data: { ...ready.data, [key]: 1 } })).toBe(false);
     }
   });

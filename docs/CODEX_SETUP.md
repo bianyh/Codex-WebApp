@@ -79,6 +79,8 @@ CODEX_CONSOLE_DATA_DIR="$HOME/.local/state/codex-console" \
 - `CODEX_CONSOLE_HOST`：默认 `127.0.0.1`。手机访问时通常设为 `0.0.0.0`，但这会开放到所有网卡，必须配合局域网/VPN/HTTPS 安全措施。
 - `CODEX_CONSOLE_PORT`：默认 `8787`。端口冲突时先告诉用户并选择新端口，不要杀掉未知进程。
 - `CODEX_COMMAND`：Codex 不在 `PATH` 时填写绝对可执行文件路径。
+- `CODEX_OFFICIAL_PROXY_URL`：官方账号 Profile 使用的 HTTP 代理地址，例如本机 Clash HTTP 监听地址。此变量只传给官方 Codex app-server，API Profile 沿用现有网络设置。
+- `CODEX_OFFICIAL_HOME`：可选，官方账号专用的 Codex 数据目录。默认位于 `CODEX_CONSOLE_DATA_DIR/profiles/official/codex-home`，目录在仓库之外。
 - `CODEX_CONSOLE_SHELL`：命令窗口使用的 Shell，默认取 `$SHELL`，否则为 `/bin/bash`。该窗口可绕过 Codex 审批执行 daemon 用户有权执行的任意命令，应只在受信网络中启用服务。
 - `CODEX_CONSOLE_LIBREOFFICE`：可选，Word 和 PowerPoint 预览使用的 `libreoffice` 可执行文件；不在服务的 `PATH` 时设置绝对路径。
 - `CODEX_CONSOLE_ORIGIN`：使用固定域名或反向代理时填写完整 Origin，例如 `https://codex.example.com`。
@@ -105,7 +107,7 @@ ${EDITOR:-vi} "$HOME/.config/codex-console/environment"
 chmod 600 "$HOME/.config/codex-console/environment"
 ```
 
-至少设置实际的 `CODEX_CONSOLE_REPO`、`CODEX_NODE`、`CODEX_CWD` 和 `CODEX_COMMAND`；手机访问时设置 `CODEX_CONSOLE_HOST=0.0.0.0`。`CODEX_NODE` 和 `CODEX_COMMAND` 在使用 Volta、nvm 或其他版本管理器时应填写绝对路径。
+至少设置实际的 `CODEX_CONSOLE_REPO`、`CODEX_NODE`、`CODEX_CWD` 和 `CODEX_COMMAND`；手机访问时设置 `CODEX_CONSOLE_HOST=0.0.0.0`。`CODEX_NODE` 和 `CODEX_COMMAND` 在使用 Volta、nvm 或其他版本管理器时应填写绝对路径。需要在 WebApp 登录官方账号时，设置 `CODEX_OFFICIAL_PROXY_URL` 指向可访问官方认证服务的本机 HTTP 代理；登录码由 WebApp 调用官方 app-server 取得。
 
 ```bash
 mkdir -p "$HOME/.config/systemd/user"

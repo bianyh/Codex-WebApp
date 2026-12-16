@@ -1,0 +1,290 @@
+import os from "node:os";
+import path from "node:path";
+import { mkdir, realpath, stat } from "node:fs/promises";
+import { z } from "zod";
+import { config } from "./config.js";
+import { CodexProcess, summaryFromRaw } from "./codex.js";
+import type { CodexProfile, DeviceLogin, ProfileStatus, ThreadSnapshot, ThreadSummary, ConsoleEvent } from "./types.js";
+import type { ThreadForkInput } from "./threadFork.js";
+import { withConversationTranscript, type ContinuationInput } from "./profileContinuation.js";
+import { resolveServerDirectory } from "./serverDirectory.js";
+
+const cursorSchema = z.object({ api: z.string().nullable(), official: z.string().nullable() });
+type ProfileCursor = z.infer<typeof cursorSchema>;
+
+function decodeCursor(value?: string): Partial<ProfileCursor> {
+  if (!value) return {};
+  if (!value.startsWith("profiles:")) return { api: value, official: null };
+  const raw = Buffer.from(value.slice("profiles:".length), "base64url").toString("utf8");
+  return cursorSchema.parse(JSON.parse(raw));
+}
+
+export function officialCodexEnvironment(base: NodeJS.ProcessEnv, home: string, proxyUrl: string): NodeJS.ProcessEnv {
+  const environment = { ...base };
+  for (const name of Object.keys(environment)) {
+    if (/^(OPENAI_|CODEX_(?:API_KEY|BASE_URL|SQLITE_HOME|THREAD_ID|SESSION_ID|OFFICIAL_|HOME|AUTH_|LOG_DIR)|CHATGPT_)/i.test(name)) delete environment[name];
+  }
+  const proxy = proxyUrl.trim();
+  // Never inherit bypass rules (including '*') from the API instance.
+  const local = "localhost,127.0.0.1,::1";
+  return {
+    ...environment, CODEX_HOME: path.resolve(home),
+    HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy,
+    http_proxy: proxy, https_proxy: proxy, all_proxy: proxy,
+    NO_PROXY: local, no_proxy: local,
+  };
+}
+
+export async function prepareOfficialHome(home: string, apiHome: string, proxy: string): Promise<void> {
+  if (!URL.canParse(proxy) || !["http:", "https:"].includes(new URL(proxy).protocol)) {
+    throw new Error("请配置官方账号的 HTTP 代理");
+  }
+  if (!path.isAbsolute(home)) throw new Error("官方 Codex 目录必须使用绝对路径");
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const canonical = await realpath(home);
+  const info = await stat(canonical);
+  if (canonical === await realpath(apiHome).catch(() => path.resolve(apiHome)) || !info.isDirectory() || (info.mode & 0o077)) {
+    throw new Error("官方 Codex 需要独立的私有目录（权限 0700）");
+  }
+}
+
+export class CodexProfiles {
+  readonly api: CodexProcess;
+  readonly official: CodexProcess;
+  readonly configured: boolean;
+  private readonly owners = new Map<string, CodexProfile>();
+  private readonly metadata = new Map<string, Promise<ThreadSummary>>();
+  private readonly listeners = new Set<(event: ConsoleEvent) => void>();
+  private loginId?: string;
+  private startingLogin = false;
+  private loginExpiry?: NodeJS.Timeout;
+
+  constructor(processes: { api?: CodexProcess; official?: CodexProcess } = {}) {
+    const { officialCodexHome: home, officialProxyUrl: proxy } = config;
+    const apiEnv = { ...process.env };
+    delete apiEnv.CODEX_OFFICIAL_PROXY_URL;
+    delete apiEnv.CODEX_OFFICIAL_HOME;
+    this.configured = Boolean(proxy.trim() || processes.official);
+    this.api = processes.api ?? new CodexProcess({ environment: apiEnv });
+    this.official = processes.official ?? new CodexProcess({
+      environment: officialCodexEnvironment(apiEnv, home, proxy),
+      prepare: () => prepareOfficialHome(home, apiEnv.CODEX_HOME || path.join(os.homedir(), ".codex"), proxy),
+      args: ["-c", 'model_provider="openai"', "-c", 'forced_login_method="chatgpt"', "-c", 'cli_auth_credentials_store="file"'],
+      quiet: true,
+    });
+    this.forwardEvents(this.api, "api");
+    this.forwardEvents(this.official, "official");
+  }
+
+  get version() { return this.api.version; }
+  get capabilities() { return this.api.capabilities; }
+  get pids() { return [this.api.pid, this.official.pid]; }
+  get loginPending() { return this.startingLogin || Boolean(this.loginId); }
+
+  private remember(thread: ThreadSummary, profile: CodexProfile): ThreadSummary {
+    const known = this.owners.get(thread.id);
+    if (!thread.id || (known && known !== profile)) throw new Error("线程归属冲突，请检查两个 Codex 目录");
+    this.owners.set(thread.id, profile);
+    return { ...thread, profile };
+  }
+
+  profileForThread(id: string): CodexProfile {
+    const profile = this.owners.get(id);
+    if (!profile) throw new Error("请先打开线程");
+    return profile;
+  }
+
+  forThread(id: string) { return this[this.profileForThread(id)]; }
+
+  private forwardEvents(server: CodexProcess, profile: CodexProfile): void {
+    server.onEvent((event) => {
+      const { sourceMethod: method, threadId } = event;
+      if (profile === "official" && method === "server/exit") this.endLogin();
+      // Account RPCs may contain account identifiers, quota information and
+      // login errors. Only emit a signal to re-read the filtered account state.
+      if (method.startsWith("account/")) {
+        if (profile !== "official" || !["account/login/completed", "account/updated"].includes(method)) return;
+        const completed = method === "account/login/completed";
+        if (completed && event.event.loginId !== this.loginId) return;
+        if (completed) this.endLogin();
+        event = { ...event, sourceMethod: "profile/changed", event: { failed: completed && event.event.success !== true } };
+      }
+      if (threadId) {
+        const known = this.owners.get(threadId);
+        if (known && known !== profile) return;
+        this.owners.set(threadId, profile);
+      }
+      for (const listener of this.listeners) listener({ ...event, profile });
+    });
+  }
+
+  onEvent(listener: (event: ConsoleEvent) => void) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  async start() {
+    await Promise.all([this.api.start(), this.configured ? this.official.start() : undefined]);
+  }
+
+  async stop() {
+    this.endLogin();
+    await Promise.all([this.api.stop(), this.official.stop()]);
+  }
+
+  async status(profile: CodexProfile): Promise<ProfileStatus> {
+    const unavailable = { available: false, signedIn: false };
+    if (profile === "official" && !this.configured) return unavailable;
+    try {
+      const result = await this[profile].request("account/read", { refreshToken: false }, 8000) as {
+        account?: { type?: string } | null; requiresOpenaiAuth?: boolean;
+      };
+      const signedIn = profile === "official" ? result.account?.type === "chatgpt" : Boolean(result.account || result.requiresOpenaiAuth === false);
+      return { available: true, signedIn };
+    } catch { return unavailable; }
+  }
+
+  private endLogin() {
+    clearTimeout(this.loginExpiry);
+    this.loginId = undefined;
+  }
+
+  async startLogin(): Promise<DeviceLogin> {
+    if (!this.configured || this.startingLogin) throw new Error("无法开始登录");
+    this.startingLogin = true;
+    try {
+      const account = await this.status("official");
+      if (!account.available || account.signedIn) throw new Error("当前状态不允许登录");
+      if (this.loginId) {
+        const loginId = this.loginId;
+        this.endLogin();
+        await this.official.request("account/login/cancel", { loginId }, 5000);
+      }
+      const data = await this.official.request("account/login/start", { type: "chatgptDeviceCode" }, 30000);
+      const login = z.object({
+        type: z.literal("chatgptDeviceCode"), verificationUrl: z.string().url(),
+        userCode: z.string().min(1).max(64), loginId: z.string().min(1),
+      }).parse(data);
+      const url = new URL(login.verificationUrl);
+      if (url.origin !== "https://auth.openai.com" || url.username || url.password || url.search || url.hash) {
+        throw new Error("无效的官方验证地址");
+      }
+      this.loginId = login.loginId;
+      this.loginExpiry = setTimeout(() => this.endLogin(), 15 * 60_000);
+      this.loginExpiry.unref();
+      return { verificationUrl: url.href, userCode: login.userCode };
+    } finally { this.startingLogin = false; }
+  }
+
+  async requireLogin(profile: CodexProfile) {
+    if (profile === "official" && !(await this.status(profile)).signedIn) {
+      throw new Error("请先在设置中登录官方 Codex 账号");
+    }
+  }
+
+  async listThreadPage(input: Parameters<CodexProcess["listThreadPage"]>[0], options: { useStateDbOnly?: boolean } = {}) {
+    const cursors = decodeCursor(input.cursor);
+    const load = async (profile: CodexProfile) => {
+      const cursor = cursors[profile];
+      if (cursor === null || (profile === "official" && !this.configured)) return null;
+      const page = await this[profile].listThreadPage({ ...input, cursor }, options);
+      return { threads: page.threads.map((thread) => this.remember(thread, profile)), nextCursor: page.nextCursor };
+    };
+    const [a, b] = await Promise.allSettled([load("api"), load("official")]);
+    const api = a.status === "fulfilled" ? a.value : null;
+    const official = b.status === "fulfilled" ? b.value : null;
+    if (!api && !official) {
+      if (a.status === "rejected") throw a.reason;
+      if (b.status === "rejected") throw b.reason;
+    }
+    const threads = [...api?.threads ?? [], ...official?.threads ?? []]
+      .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+    const next = { api: api?.nextCursor ?? null, official: official?.nextCursor ?? null };
+    const nextCursor = next.api || next.official ? "profiles:" + Buffer.from(JSON.stringify(next)).toString("base64url") : null;
+    return { threads, nextCursor };
+  }
+
+  // History, goal and runtime requests can arrive together before the sidebar
+  // index. Discover the owner once with a read-only query, never a resume.
+  async readSummary(id: string): Promise<ThreadSummary> {
+    const pending = this.metadata.get(id);
+    if (pending) return pending;
+    const read = async (profile: CodexProfile) => {
+      const raw = await this[profile].request("thread/read", { threadId: id, includeTurns: false }) as { thread: unknown };
+      const thread = summaryFromRaw(raw.thread);
+      if (thread.id !== id) throw new Error("线程不存在");
+      return this.remember(thread, profile);
+    };
+    const known = this.owners.get(id);
+    const result = known ? read(known) : read("api").catch(async (error) => {
+      if (!this.configured) throw error;
+      try { return await read("official"); }
+      catch (other) {
+        if (/not found|no rollout|does not exist|线程不存在/i.test(String(other))) throw error;
+        throw other;
+      }
+    });
+    this.metadata.set(id, result);
+    try { return await result; } finally { this.metadata.delete(id); }
+  }
+
+  async resolve(id: string) {
+    if (!this.owners.has(id)) await this.readSummary(id);
+    return this.forThread(id);
+  }
+
+  private snapshot(value: ThreadSnapshot, profile: CodexProfile) {
+    value.thread = this.remember(value.thread, profile);
+    return value;
+  }
+
+  async readThread(id: string) {
+    const server = await this.resolve(id);
+    return this.snapshot(await server.readThread(id), this.profileForThread(id));
+  }
+
+  async startThread({ profile = "api", ...input }: Parameters<CodexProcess["startThread"]>[0] & { profile?: CodexProfile }) {
+    await this.requireLogin(profile);
+    return this.snapshot(await this[profile].startThread(input), profile);
+  }
+
+  async resumeThread(id: string) {
+    const server = await this.resolve(id);
+    return this.snapshot(await server.resumeThread(id), this.profileForThread(id));
+  }
+
+  async forkThread(id: string, input: ThreadForkInput) {
+    const server = await this.resolve(id);
+    return this.snapshot(await server.forkThread(id, input), this.profileForThread(id));
+  }
+
+  async continueThread(id: string, { profile, model, recentTurns }: ContinuationInput) {
+    const source = await this.readSummary(id);
+    if (source.profile === profile) throw new Error("请选择另一个账号");
+    const owner = this.forThread(id);
+    if (owner.activeTurnId(id) || owner.getPendingRequests(id).length) throw new Error("请先完成当前任务和待处理请求");
+    if (!source.cwd) throw new Error("原会话未提供工作目录");
+    const cwd = await resolveServerDirectory(source.cwd, config.codexCwd);
+    await this.requireLogin(profile);
+    const target = this[profile];
+    const turns = await owner.conversationTurns(id, recentTurns);
+    if (!turns.length) throw new Error("原会话没有可继续的问答");
+    const sandbox = owner.runtimeSettings(id)?.sandbox ?? source.runtimeSettings?.sandbox;
+    const result = await withConversationTranscript(config.dataDir, cwd, turns, owner.version, (transcript) =>
+      target.forkFromTranscript(transcript, cwd, model, sandbox === "readOnly" || sandbox === "read-only"));
+    if (result.thread.id === id || !result.items.length) throw new Error("目标账号未能恢复问答，原会话仍保留");
+    return this.snapshot(result, profile);
+  }
+
+  async rollbackLastTurn(id: string) {
+    const profile = this.profileForThread(id);
+    await this.requireLogin(profile);
+    return this.snapshot(await this[profile].rollbackLastTurn(id), profile);
+  }
+
+  async respond(threadId: string, requestId: string | number, response: unknown) {
+    const server = this.forThread(threadId);
+    if (!server.getPendingRequests(threadId).some((entry) => entry.id === requestId)) throw new Error("当前线程没有这项待处理请求");
+    await server.respond(requestId, response);
+  }
+}

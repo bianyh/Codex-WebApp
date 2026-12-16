@@ -3,7 +3,7 @@ import { X } from "lucide-react";
 import { CopyButton } from "./CopyButton";
 import type { Thread } from "./types";
 
-export function ThreadActions({ thread, archived, onAction, onClose }: { thread: Thread; archived: boolean; onAction: (action: "name" | "fork" | "archive" | "unarchive", name?: string) => Promise<void>; onClose: () => void }) {
+export function ThreadActions({ thread, archived, onAction, onContinue, onClose }: { thread: Thread; archived: boolean; onContinue: () => void; onAction: (action: "name" | "fork" | "archive" | "unarchive", name?: string) => Promise<void>; onClose: () => void }) {
   const [name, setName] = useState(thread.title);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -20,6 +20,7 @@ export function ThreadActions({ thread, archived, onAction, onClose }: { thread:
     </dl>
     <label>线程名称<input aria-label="线程名称" value={name} maxLength={200} onChange={(event) => setName(event.target.value)} /></label>
     <button disabled={busy || !name.trim()} onClick={() => void run("name")}>保存名称</button>
+    <button disabled={busy || active || archived} onClick={onContinue}>切换账号续聊</button>
     <button disabled={busy || active || archived} onClick={() => void run("fork")}>创建对话分支</button><p className="muted">复制截至当前的历史到新线程；原线程和文件不回退。</p>
     <button disabled={busy || (active && !archived)} onClick={() => void run(archived ? "unarchive" : "archive")}>{archived ? "恢复归档线程" : "归档此线程"}</button>
     {active && <p className="muted">请先结束活动任务，再分支或归档。</p>}{error && <p role="alert" className="file-error">{error}</p>}

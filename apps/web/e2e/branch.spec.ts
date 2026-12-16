@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 const origin = "http://10.0.0.123:8787";
-const source = { id: "source", title: "Original conversation", cwd: "/tmp", status: "completed", canRetry: true, model: "model-a" };
+const source = { profile: "api", id: "source", title: "Original conversation", cwd: "/tmp", status: "completed", canRetry: true, model: "model-a" };
 const items = [1, 2, 3].flatMap((index) => [
   { id: `u${index}`, turnId: `t${index}`, kind: "user", text: `Prompt ${index}` },
   { id: `a${index}`, turnId: `t${index}`, kind: "agent", status: "final_answer", text: `Answer ${index}` },
@@ -22,9 +22,19 @@ async function open(page: Page, { fail = false, hold = false }: { fail?: boolean
     if (url.pathname.startsWith("/api/")) {
       let data: unknown = [];
       if (url.pathname === "/api/auth/me") data = { authenticated: true };
-      else if (url.pathname === "/api/models") data = [model("model-a"), model("model-b")];
+      else if (url.pathname === "/api/profiles") data = { api: { available: true, signedIn: true }, official: { available: true, signedIn: true, proxyConfigured: true } };
+      else if (url.pathname === "/api/models") data = url.searchParams.get("profile") === "official" ? [model("official-model")] : [model("model-a"), model("model-b")];
       else if (url.pathname === "/api/threads") data = { threads: [...snapshots.values()].map((value) => value.thread), nextCursor: null };
-      else if (url.pathname.endsWith("/fork")) {
+      else if (url.pathname.endsWith("/continue")) {
+        const body = request.postDataJSON();
+        branches.push(body);
+        await gate;
+        if (fail) { await route.fulfill({ status: 409, json: { ok: false, error: { message: "请先登录官方账号" } } }); return; }
+        const id = "continued-" + body.profile;
+        const fork = { thread: { ...source, id, title: "Continued", profile: body.profile, model: body.model }, items: body.recentTurns ? items.slice(-2 * body.recentTurns) : items, pendingRequests: [] as never[] };
+        snapshots.set(id, fork);
+        data = fork;
+      } else if (url.pathname.endsWith("/fork")) {
         const body = request.postDataJSON(); branches.push(body); await gate;
         if (fail) { await route.fulfill({ status: 409, json: { ok: false, error: { message: "Selected turn no longer exists" } } }); return; }
         const index = body.beforeTurnId ? Number(body.beforeTurnId.slice(1)) - 1 : body.lastTurnId ? Number(body.lastTurnId.slice(1)) : 3;
@@ -153,4 +163,56 @@ test("mobile light-theme branch dialog fits and its message controls are reachab
   await page.screenshot({ path: path.join(process.env.CODEX_CONSOLE_BUILD_DIR ?? "/tmp", "mobile-branch.png") });
   await dialog(page).getByRole("button", { name: "取消", exact: true }).click();
   await expect(dialog(page)).toHaveCount(0); expect(errors).toEqual([]);
+});
+
+for (const mobile of [false, true]) test(`continue on another profile and back on ${mobile ? "mobile" : "desktop"}`, async ({ page }) => {
+  if (mobile) await page.setViewportSize({ width: 375, height: 770 });
+  const { actions, branches, errors } = await open(page);
+  const composer = page.locator(".composer textarea");
+  await composer.fill("Next question");
+  await page.getByLabel("消息模型", { exact: true }).selectOption("model-b");
+  await page.getByRole("button", { name: "下一轮执行设置" }).click();
+  await page.getByLabel("推理强度", { exact: true }).selectOption("high");
+  await page.getByRole("button", { name: "完成", exact: true }).click();
+  await page.locator(".thread-meta .profile-pill").click();
+  const modal = page.getByRole("dialog", { name: "切换账号续聊" });
+  await expect(modal).toBeVisible();
+  await expect(modal.getByLabel("目标模型").locator("option")).toHaveCount(2);
+  await modal.getByLabel("目标模型").selectOption("official-model");
+  await modal.getByLabel("带入的问答").selectOption("1");
+  expect(await modal.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await modal.getByRole("button", { name: "使用官方账号继续" }).click();
+  await expect(page.locator(".thread-meta .profile-pill")).toHaveText("官方账号");
+  expect(branches).toEqual([{ profile: "official", model: "official-model", recentTurns: 1 }]);
+  await expect(page.locator(".timeline")).toContainText("Answer 3");
+  await expect(page.locator(".timeline")).not.toContainText("Answer 1");
+  await expect(composer).toHaveValue("Next question");
+  expect(actions).toEqual([]);
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect.poll(() => actions.at(-1)).toMatchObject({ type: "start_turn", threadId: "continued-official", model: "official-model" });
+  expect(actions.at(-1)).not.toHaveProperty("effort");
+  await page.reload();
+  await expect(page.locator(".thread-meta .profile-pill")).toHaveText("官方账号");
+  await page.getByRole("button", { name: "线程操作", exact: true }).click();
+  await page.getByRole("button", { name: "切换账号续聊", exact: true }).click();
+  await expect(modal.getByLabel("目标模型").locator("option")).toHaveCount(3);
+  await modal.getByRole("button", { name: "使用 API 账号继续" }).click();
+  await expect(page.locator(".thread-meta .profile-pill")).toHaveText("API 账号");
+  expect(branches.at(-1)).toEqual({ profile: "api" });
+  await expect(page.getByLabel("消息模型", { exact: true })).toHaveValue("");
+  expect(errors).toEqual([]);
+});
+
+test("a failed account switch keeps the original thread and unsent draft", async ({ page }) => {
+  const { actions, errors } = await open(page, { fail: true });
+  await page.locator(".composer textarea").fill("Keep this");
+  await page.locator(".thread-meta .profile-pill").click();
+  const modal = page.getByRole("dialog", { name: "切换账号续聊" });
+  await modal.getByRole("button", { name: "使用官方账号继续" }).click();
+  await expect(modal.getByRole("alert")).toHaveText("请先登录官方账号");
+  await modal.getByRole("button", { name: "取消" }).click();
+  await expect(page.locator(".topbar-title")).toContainText("Original conversation");
+  await expect(page.locator(".composer textarea")).toHaveValue("Keep this");
+  expect(actions).toEqual([]);
+  expect(errors).toEqual([]);
 });
