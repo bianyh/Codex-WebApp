@@ -71,6 +71,7 @@ import type {
   TimelineEvent,
   UploadAttachment,
   ExecutionSettings,
+  RuntimeSettings,
   QueueEntry,
 } from "./types";
 import { FilePreview, WorkspaceFiles, fileEntryFromPath, type FsEntry } from "./WorkspaceFiles";
@@ -99,6 +100,8 @@ import { ExecutionSettingsMenu } from "./ExecutionSettingsMenu";
 import { useThreadEntryScroll } from "./useThreadEntryScroll";
 import { StructuredItem } from "./StructuredItem";
 import { ThreadActions } from "./ThreadActions";
+import { ThreadPermissionsDialog } from "./ThreadPermissions";
+import { permissionsFromRuntime } from "../../daemon/src/permissions";
 import { CopyButton } from "./CopyButton";
 import { BranchDialog } from "./BranchDialog";
 import type { ThreadForkInput } from "../../daemon/src/threadFork";
@@ -1019,6 +1022,7 @@ function App() {
     try { const value = JSON.parse(localStorage.getItem("codex-console-execution-settings") ?? "{}"); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; }
   });
   const [threadActionsOpen, setThreadActionsOpen] = useState(false);
+  const [permissionsFor, setPermissionsFor] = useState<string | null>(null);
   const [continueFrom, setContinueFrom] = useState<string | null>(null);
   const [branchTarget, setBranchTarget] = useState<{ threadId: string; item: Item; prompt: string } | null>(null);
   const branchDraftRef = useRef<{ threadId: string; text: string; keepAttachments?: boolean } | null>(null);
@@ -1699,6 +1703,7 @@ function App() {
   useEffect(() => {
     setBranchTarget((current) => current?.threadId === selected ? current : null);
     setContinueFrom((id) => id === selected ? id : null);
+    setPermissionsFor((id) => id === selected ? id : null);
   }, [selected]);
   useEffect(() => {
     const frame = requestAnimationFrame(updateMessageNavigation);
@@ -1980,7 +1985,7 @@ function App() {
             <h2>{currentThread?.title ?? "选择一个线程"}</h2>
           </div>
           <div className="topbar-actions">
-            <button className="icon-button" disabled={!snapshot} onClick={() => setThreadActionsOpen(true)} aria-label="线程操作" title="查看对话 ID、重命名、分支和归档"><MoreHorizontal size={18} /></button>
+            <button className="icon-button" disabled={!snapshot} onClick={() => setThreadActionsOpen(true)} aria-label="线程操作" title="查看对话 ID、权限、重命名、分支和归档"><MoreHorizontal size={18} /></button>
             <button className="icon-button" disabled={!selected} onClick={openGoalPanel} aria-label="打开目标控制" title="目标模式"><Target size={18} /></button>
             <span className={`connection-label ${connection}`}>
               <span className="connection-dot" />
@@ -2239,6 +2244,8 @@ function App() {
                 </label>
                 <ExecutionSettingsMenu
                   threadId={selected}
+                  runtime={snapshot?.thread.runtimeSettings}
+                  onPermissions={() => setPermissionsFor(selected)}
                   models={activeModels}
                   model={selectedModel || snapshot?.thread.runtimeSettings?.model || snapshot?.thread.model || ""}
                   value={selected ? executionSettings[selected] ?? {} : {}}
@@ -2309,7 +2316,27 @@ function App() {
           }
           openFork(fork, continueFrom, input, options);
         }} />}
+      {permissionsFor && snapshot?.thread.id === permissionsFor && <ThreadPermissionsDialog key={permissionsFor}
+        thread={snapshot.thread} queued={queuedTurns.length}
+        blocked={selectedArchived ? "请先恢复归档线程" : snapshot.compaction === "running" ? "请等待上下文压缩结束" :
+          requests.length ? "请先处理当前审批或输入请求" : turnIsActive && snapshot.thread.activitySource === "external" ?
+            "当前会话正在其他 Codex 窗口中执行，请等待该任务结束" : undefined}
+        onClose={() => setPermissionsFor(null)}
+        onSave={async (update) => {
+          const settings = await api<RuntimeSettings>(`/api/threads/${encodeURIComponent(permissionsFor)}/permissions`, {
+            method: "PATCH", body: JSON.stringify(update),
+          });
+          const actual = permissionsFromRuntime(settings);
+          if ((update.sandbox && update.sandbox !== actual.sandbox) ||
+              (update.approvalPolicy && update.approvalPolicy !== actual.approvalPolicy)) {
+            throw new Error("Codex 没有确认所选权限，请刷新后检查");
+          }
+          setSnapshot((current) => current?.thread.id === permissionsFor
+            ? { ...current, thread: { ...current.thread, runtimeSettings: settings } } : current);
+        }}
+      />}
       {threadActionsOpen && snapshot && <ThreadActions thread={snapshot.thread} archived={selectedArchived}
+        onPermissions={() => { setThreadActionsOpen(false); setPermissionsFor(snapshot.thread.id); }}
         onContinue={() => { setThreadActionsOpen(false); setContinueFrom(snapshot.thread.id); }}
         onClose={() => setThreadActionsOpen(false)} onAction={async (action, name) => {
         const id = snapshot.thread.id;

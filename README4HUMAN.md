@@ -106,6 +106,11 @@ New threads can use either the existing API profile or a separate official ChatG
 
 To continue a conversation under the other profile, select the account badge above the messages or open the thread actions menu. Choose all turns or the last 1, 10, or 30 turns, then select a target model. The app creates a separate thread in the same directory and keeps the original thread intact. Only the text of questions and visible final answers carries over. Reattach any files or images you need. Tool logs, goals, and queued instructions stay in the original thread. When you send a message, the selected history becomes context for the new provider. Check it for sensitive information first.
 
+### Changing permissions in an existing conversation
+
+Open **线程操作 → 会话权限** or **执行设置 → 会话权限** in the composer. Pick a sandbox mode and an approval policy, then select **保存权限**. Changes apply to future turns in this thread, including queued messages. The same thread ID, account, working directory and history are retained. Full access allows Codex to use the operating system user's filesystem and network access. The “never” policy disables requests for extra permission and can make restricted operations fail. These settings only govern Codex. The file panel and direct shell window run using the daemon's own permissions.
+
+
 ### Workspace commands
 
 The right context sidebar includes a direct shell-command window. Its directory field defaults to the current thread directory, but you may enter any existing directory on the server that the daemon's operating-system user can access. It invokes `CODEX_CONSOLE_SHELL -c <command>` and supports any command available to that user, including pipes, redirection, command chaining, scripts, network clients, and mutating commands. These commands do not pass through Codex and do not use the Codex approval flow.

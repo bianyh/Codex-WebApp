@@ -2,9 +2,11 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, SlidersHorizontal, X } from "lucide-react";
 import { ExecutionControls } from "./RuntimePanels";
-import type { ExecutionSettings, ModelOption } from "./types";
+import { PermissionsButton } from "./ThreadPermissions";
+import type { ExecutionSettings, ModelOption, RuntimeSettings } from "./types";
 
-export function ExecutionSettingsMenu({ threadId, models, model, value, onChange, disabled }: {
+export function ExecutionSettingsMenu({ threadId, models, model, value, onChange, disabled, runtime, onPermissions }: {
+  runtime?: RuntimeSettings; onPermissions: () => void;
   threadId: string | null; models: ModelOption[]; model: string; value: ExecutionSettings;
   onChange: (value: ExecutionSettings) => void; disabled: boolean;
 }) {
@@ -62,6 +64,7 @@ export function ExecutionSettingsMenu({ threadId, models, model, value, onChange
     {open && createPortal(<div ref={panel} id={id} className="execution-settings-popover" role="dialog" aria-label="下一轮执行设置" style={position}>
       <header><div><SlidersHorizontal size={16} /><strong>执行设置</strong><small>仅下一轮</small></div><button type="button" className="icon-button" aria-label="关闭执行设置" onClick={close}><X size={16} /></button></header>
       <ExecutionControls models={models} model={model} value={value} disabled={disabled} onChange={onChange} />
+      <PermissionsButton settings={runtime} onClick={() => { close(); onPermissions(); }} />
       <footer><button type="button" className="execution-settings-reset" disabled={!summary} onClick={() => onChange({})}>恢复默认</button><button type="button" className="execution-settings-done" onClick={close}><Check size={14} />完成</button></footer>
     </div>, document.body)}
   </>;

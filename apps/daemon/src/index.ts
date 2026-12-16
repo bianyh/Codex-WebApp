@@ -15,9 +15,9 @@ import { authenticated, login, logout, requireAuth, setPassword } from "./auth.j
 import { errorTextFromRaw, itemFromRaw, planFromRaw, statusFromRaw, tokenUsageFromRaw } from "./codex.js";
 import { CodexProfiles } from "./codexProfiles.js";
 import { goalFromRaw, goalUnsupported, goalUpdateSchema } from "./goal.js";
-import { executionSettingsSchema } from "./executionSettings.js";
+import { executionSettingsSchema, permissionUpdateSchema } from "./executionSettings.js";
 import { inventoryFromRaw, quotasFromRaw, runtimeSettingsFromRaw } from "./runtimeMapping.js";
-import type { CodexProfile, ProfilesStatus, ExecutionSettings, QueueEntry, RuntimeInventory } from "./types.js";
+import type { CodexProfile, ProfilesStatus, ExecutionSettings, QueueEntry, RuntimeInventory, RuntimeSettings } from "./types.js";
 import { ExternalCodexController } from "./externalCodex.js";
 import { ThreadActivityTracker, type ThreadActivity } from "./threadActivity.js";
 import { ThreadIndexReconciler } from "./threadIndex.js";
@@ -75,7 +75,7 @@ function failure(request: { id: string | number }, code: string, message: string
 
 function publicThread(thread: ThreadSummary): ThreadSummary {
   const { rolloutPath: _rolloutPath, ...value } = thread;
-  return value;
+  return { ...value, runtimeSettings: codex.forThread(thread.id).runtimeSettings(thread.id) ?? value.runtimeSettings };
 }
 
 function publicSnapshot(snapshot: ThreadSnapshot): ThreadSnapshot {
@@ -450,7 +450,8 @@ async function refreshThreadActivities(): Promise<void> {
     thread.canRetry = !isTurnActiveStatus(activity.status) && codex.forThread(thread.id).controlsThread(thread.id);
     thread.activitySource = activity.activitySource;
     const snapshot = snapshots.get(thread.id);
-    if (snapshot) snapshot.thread = { ...snapshot.thread, ...thread };
+    if (snapshot) snapshot.thread = { ...snapshot.thread, ...thread,
+      runtimeSettings: codex.forThread(thread.id).runtimeSettings(thread.id) ?? snapshot.thread.runtimeSettings ?? thread.runtimeSettings };
     if (changed) broadcast({ type: "thread_activity", activity: { ...activity, canRetry: thread.canRetry } }, undefined);
 
     const isObservedExternalRun = activity.status === "running" && activity.activitySource === "external" && [...subscriptions.values()].includes(thread.id);
@@ -960,6 +961,33 @@ async function buildServer(): Promise<void> {
     if (!parsed.success) return reply.code(400).send(failure(request, "invalid_name", "名称必须为 1–200 个字符"));
     try { await serializeTurnOperation(request.params.threadId, async () => { await (await codex.resolve(request.params.threadId)).request("thread/name/set", { threadId: request.params.threadId, name: parsed.data.name }); const thread = knownThreads.get(request.params.threadId); if (thread) thread.title = parsed.data.name; const snapshot = snapshots.get(request.params.threadId); if (snapshot) snapshot.thread.title = parsed.data.name; }); return ok(request, null); }
     catch (error) { return reply.code(409).send(failure(request, "rename_failed", error instanceof Error ? error.message : "重命名失败")); }
+  });
+  daemon.patch<{ Params: { threadId: string } }>("/api/threads/:threadId/permissions", async (request, reply) => {
+    if (!(await requireAuth(request, reply))) return;
+    const input = permissionUpdateSchema.safeParse(request.body);
+    if (!input.success) return reply.code(400).send(failure(request, "invalid_permissions", "沙箱或审批策略无效"));
+    const id = request.params.threadId;
+    try {
+      let settings: RuntimeSettings | undefined;
+      await serializeTurnOperation(id, async () => {
+        if (archivedIds.has(id)) throw new Error("请先恢复归档线程");
+        const snapshot = snapshots.get(id);
+        if (!snapshot) throw new Error("请先打开会话再修改权限");
+        const server = codex.forThread(id);
+        if (activeCompactions.has(id)) throw new Error("请等待上下文压缩结束");
+        if (server.getPendingRequests(id).length) throw new Error("请先处理当前审批或输入请求");
+        if (!server.controlsThread(id) && (await activityTracker.inspect(snapshot.thread)).activitySource === "external") {
+          throw new Error("当前会话正在其他 Codex 窗口中执行，请等待该任务结束");
+        }
+        settings = await server.updatePermissions(id, input.data);
+        snapshot.thread.runtimeSettings = settings;
+        const known = knownThreads.get(id);
+        if (known) known.runtimeSettings = settings;
+      });
+      return ok(request, settings);
+    } catch (error) {
+      return reply.code(409).send(failure(request, "permissions_failed", error instanceof Error ? error.message : "无法修改会话权限", true));
+    }
   });
   daemon.post<{ Params: { threadId: string } }>("/api/threads/:threadId/continue", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;

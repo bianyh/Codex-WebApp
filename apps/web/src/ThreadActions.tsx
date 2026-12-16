@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
+import { PermissionsButton } from "./ThreadPermissions";
 import { CopyButton } from "./CopyButton";
 import type { Thread } from "./types";
 
-export function ThreadActions({ thread, archived, onAction, onContinue, onClose }: { thread: Thread; archived: boolean; onContinue: () => void; onAction: (action: "name" | "fork" | "archive" | "unarchive", name?: string) => Promise<void>; onClose: () => void }) {
+export function ThreadActions({ thread, archived, onAction, onContinue, onPermissions, onClose }: { thread: Thread; archived: boolean; onPermissions: () => void; onContinue: () => void; onAction: (action: "name" | "fork" | "archive" | "unarchive", name?: string) => Promise<void>; onClose: () => void }) {
   const [name, setName] = useState(thread.title);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -18,6 +19,7 @@ export function ThreadActions({ thread, archived, onAction, onContinue, onClose 
         <CopyButton key={thread.id} text={thread.id} label="对话 ID" className="thread-id-copy" />
       </dd>
     </dl>
+    <PermissionsButton settings={thread.runtimeSettings} disabled={busy || archived} onClick={onPermissions} />
     <label>线程名称<input aria-label="线程名称" value={name} maxLength={200} onChange={(event) => setName(event.target.value)} /></label>
     <button disabled={busy || !name.trim()} onClick={() => void run("name")}>保存名称</button>
     <button disabled={busy || active || archived} onClick={onContinue}>切换账号续聊</button>

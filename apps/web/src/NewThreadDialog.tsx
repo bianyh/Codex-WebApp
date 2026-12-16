@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Code2, Folder, X } from "lucide-react";
+import type { PermissionUpdate } from "../../daemon/src/permissions";
+import { PermissionFields } from "./ThreadPermissions";
 import { DirectoryPicker } from "./WorkspaceFiles";
 import type { ModelOption } from "./types";
 
@@ -29,8 +31,7 @@ export function NewThreadDialog({
 }) {
   const [cwd, setCwd] = useState(initialPath ?? "");
   const [model, setModel] = useState(defaultModel ?? "");
-  const [sandbox, setSandbox] = useState("workspace-write");
-  const [approvalPolicy, setApprovalPolicy] = useState("on-request");
+  const [permissions, setPermissions] = useState<PermissionUpdate>({ sandbox: "workspace-write", approvalPolicy: "on-request" });
   const [profile, setProfile] = useState<CodexProfile>("api");
   const officialSignedIn = profiles.status?.official.signedIn === true;
   const [busy, setBusy] = useState(false);
@@ -43,8 +44,7 @@ export function NewThreadDialog({
       await onCreate({
         cwd,
         model: model || undefined,
-        sandbox,
-        approvalPolicy,
+        ...permissions,
         profile,
       });
     } catch (reason) {
@@ -101,28 +101,7 @@ export function NewThreadDialog({
                 ))}
               </select>
             </label>
-            <label>
-              <span>沙箱</span>
-              <select
-                value={sandbox}
-                onChange={(event) => setSandbox(event.target.value)}
-              >
-                <option value="read-only">只读</option>
-                <option value="workspace-write">工作区可写</option>
-                <option value="danger-full-access">完全访问</option>
-              </select>
-            </label>
-            <label>
-              <span>审批策略</span>
-              <select
-                value={approvalPolicy}
-                onChange={(event) => setApprovalPolicy(event.target.value)}
-              >
-                <option value="on-request">按需审批</option>
-                <option value="untrusted">不可信命令审批</option>
-                <option value="never">不审批</option>
-              </select>
-            </label>
+            <PermissionFields value={permissions} onChange={setPermissions} />
           </div>
           {error && <div className="file-error">{error}</div>}
         </div>

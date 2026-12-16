@@ -5,7 +5,8 @@ import type { AdapterCapabilities, ConsoleEvent, Goal, ModelOption, PendingReque
 import { config } from "./config.js";
 import { goalFromRaw, goalUpdateSchema, type GoalUpdate } from "./goal.js";
 import { hiddenAgentMessageNotice, itemStartedAtFromRaw, mapTokenUsage, runtimeSettingsFromRaw, structuredItem, timestampToIso } from "./runtimeMapping.js";
-import { executionParams } from "./executionSettings.js";
+import { executionParams, permissionUpdateSchema } from "./executionSettings.js";
+import { permissionsFromRuntime, type PermissionUpdate } from "./permissions.js";
 import type { ExecutionSettings, RuntimeSettings } from "./types.js";
 import { threadForkSchema, type ThreadForkInput } from "./threadFork.js";
 
@@ -225,6 +226,36 @@ export class CodexProcess {
   }
   controlsThread(threadId: string): boolean { return this.loadedThreads.has(threadId); }
   runtimeSettings(threadId: string): RuntimeSettings | undefined { return this.settings.get(threadId); }
+  async updatePermissions(threadId: string, input: PermissionUpdate): Promise<RuntimeSettings> {
+    const update = permissionUpdateSchema.parse(input);
+    if (!await this.tryTakeControl(threadId)) throw new Error("无法接管会话，请先在其他 Codex 窗口释放该会话");
+    const matches = () => {
+      const actual = permissionsFromRuntime(this.settings.get(threadId));
+      return (!update.sandbox || actual.sandbox === update.sandbox) &&
+        (!update.approvalPolicy || actual.approvalPolicy === update.approvalPolicy);
+    };
+    if (matches()) return this.settings.get(threadId)!;
+    // Built-in profiles survive resume. A raw sandboxPolicy may revert on restart.
+    const profile = update.sandbox === "workspace-write" ? ":workspace" : `:${update.sandbox}`;
+    await this.request("thread/settings/update", {
+      threadId,
+      ...(update.sandbox ? { permissions: profile } : {}),
+      ...(update.approvalPolicy ? { approvalPolicy: update.approvalPolicy } : {}),
+    });
+    // The RPC acknowledgement is empty. The settings event may arrive on either side of it.
+    if (!matches()) {
+      await new Promise<void>((resolve) => {
+        const done = () => { clearTimeout(timer); unsubscribe(); resolve(); };
+        const timer = setTimeout(done, 5000);
+        const unsubscribe = this.onEvent((event) => {
+          if (event.sourceMethod === "server/exit" || (event.threadId === threadId &&
+              (event.sourceMethod === "thread/closed" || (event.sourceMethod === "thread/settings/updated" && matches())))) done();
+        });
+      });
+    }
+    if (!matches() || !this.controlsThread(threadId)) throw new Error("未收到 Codex 的权限变更确认，请刷新会话查看实际设置");
+    return this.settings.get(threadId)!;
+  }
   async tryTakeControl(threadId: string): Promise<boolean> {
     if (this.loadedThreads.has(threadId)) return true;
     try {
@@ -650,7 +681,10 @@ export class CodexProcess {
         this.activeTurns.set(threadId, turnId);
       }
       if ((message.method === "turn/completed" || message.method === "turn/interrupted" || message.method === "thread/closed") && threadId) {
-        if (message.method === "thread/closed") this.loadedThreads.delete(threadId);
+        if (message.method === "thread/closed") {
+          this.loadedThreads.delete(threadId);
+          this.settings.delete(threadId);
+        }
         const activeTurnId = this.activeTurns.get(threadId);
         // A late completion from an older turn must not clear a newer turn.
         // Older app-server versions omitted the turn id, so retain the

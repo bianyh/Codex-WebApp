@@ -210,8 +210,17 @@ requires_openai_auth = false
     assert.equal(continued.thread.runtimeSettings.modelProvider, "other");
     assert.equal(continued.items.filter((item) => item.kind === "user").length, 2);
     assert.equal(requests, before);
+    const changed = await other.updatePermissions(continued.thread.id, { sandbox: "workspace-write", approvalPolicy: "untrusted" });
+    assert.equal(changed.sandbox, "workspaceWrite");
+    assert.equal(changed.approvalPolicy, "untrusted");
     await other.stop();
     await other.start();
+    const resumedPermissions = (await other.resumeThread(continued.thread.id)).thread.runtimeSettings;
+    assert.equal(resumedPermissions.sandbox, "workspaceWrite");
+    assert.equal(resumedPermissions.approvalPolicy, "untrusted");
+    await other.updatePermissions(continued.thread.id, { sandbox: "read-only", approvalPolicy: "on-request" });
+    assert.equal(requests, before);
+    console.log("Permissions on a continued thread survive restart without generating a turn: passed");
     await replay(continued.thread.id, other);
     assert.ok(lastProviderBody.includes("Say hello without tools"));
     const expected = history.flatMap((turn) => turn.items.filter((item) => item.type === "agentMessage").map((item) => item.text));
@@ -264,6 +273,23 @@ requires_openai_auth = false
   controlSocket.send(JSON.stringify({ type: "subscribe_thread", threadId: controlId }));
   const until = async (predicate, label) => { for (let attempt = 0; attempt < 400; attempt += 1) { const result = predicate(); if (result) return result; await new Promise((resolve) => setTimeout(resolve, 50)); } throw new Error(`Timeout: ${label}`); };
   await until(() => controlEvents.some((event) => event.type === "thread_snapshot"), "subscription");
+  const permissionsUrl = `/api/threads/${controlId}/permissions`;
+  const changePermissions = (body, headers) => fetch(base + permissionsUrl, {
+    method: "PATCH", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body),
+  });
+  assert.equal((await changePermissions({ sandbox: "workspace-write" })).status, 401);
+  assert.equal((await changePermissions({ approvalPolicy: "never", cwd: "/" }, { cookie })).status, 400);
+  const permissions = await http(permissionsUrl, "PATCH", { sandbox: "workspace-write", approvalPolicy: "on-request" });
+  assert.equal(permissions.sandbox, "workspaceWrite");
+  assert.equal(permissions.approvalPolicy, "on-request");
+  await until(() => controlEvents.some((event) => event.event?.method === "thread/settings/updated" &&
+    event.event.params.threadSettings.sandboxPolicy.type === "workspaceWrite"), "permission notification");
+  const refreshed = await http(`/api/threads/${controlId}`);
+  assert.equal(refreshed.thread.id, controlId);
+  assert.equal(refreshed.thread.runtimeSettings.sandbox, "workspaceWrite");
+  assert.equal(refreshed.items.length, 0);
+  assert.equal((await http(permissionsUrl, "PATCH", { sandbox: "read-only" })).approvalPolicy, "on-request");
+  console.log("Authenticated in-place permissions, WS notification and reload before the first turn: passed");
   const listStarted = performance.now();
   const fastList = await http("/api/threads?page=true");
   const fastListMs = Math.round(performance.now() - listStarted);
@@ -280,6 +306,7 @@ requires_openai_auth = false
   nextProviderDelay = 3000;
   controlSend({ type: "start_turn", text: "Queue blocker", model: "smoke-model", effort: "high", serviceTier: "default", mode: "plan" });
   await until(() => controlEvents.some((event) => event.event?.method === "turn/started"), "plan turn start");
+  assert.equal((await http(permissionsUrl, "PATCH", { approvalPolicy: "untrusted" })).sandbox, "readOnly");
   assert.equal((await fetch(`${base}/api/threads/${controlId}/compact`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: "{}" })).status, 409);
   assert.equal((await fetch(`${base}/api/threads/${controlId}/fork`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: "{}" })).status, 409);
   const attachmentPath = path.join(dataDir, "uploads", "queue-note.txt");

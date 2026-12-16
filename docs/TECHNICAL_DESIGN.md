@@ -252,6 +252,8 @@ Goal 状态独立于 Turn。daemon 的认证 `GET/PATCH/DELETE /api/threads/:thr
 
 排队指令保存完整附件和下一轮执行设置。队列编辑/删除/排序与 drain、Turn 发送共用每线程串行锁，排序验证全部 ID 严格匹配，已发出的指令不能修改。此队列只属于本 daemon，明确不代表其他 CLI 的原生队列。归档、分支与压缩有活动检查；打开归档记录不恢复它，恢复是独立操作。上下文压缩占用健康接口的 `turnOperations`，防止空闲部署重启打断它。
 
+会话权限通过已鉴权的 `PATCH /api/threads/:threadId/permissions` 修改。只接受 `sandbox` 和 `approvalPolicy` 的有效枚举，未选字段保持不变。daemon 在该线程的操作锁内通过所属账号发送 `thread/settings/update`。沙箱使用 Codex 内置的 `:read-only`、`:workspace` 和 `:danger-full-access`，以便恢复会话时沿用设置。RPC 返回空对象后，必须核对 `thread/settings/updated` 的实际结果。权限变化作用于会话的后续轮次，含已排队的指令。不会替用户处理待审批项，不强制关闭外部写入者，不改变文件面板、独立命令窗口或其他会话的权限。
+
 实际运行设置来自 resume/start 响应、`thread/settings/updated` 与 `model/rerouted`；下一轮选择与运行模型分开展示。累计 token 和 `last` token / `modelContextWindow` 分开计算，缺数据不估造容量。MCP/Skills/已安装插件/Hooks 与账户配额使用只读 RPC 和字段白名单，排除凭据、账户 ID、原始命令与原始配置。MCP 状态翻页完整读取；不执行 OAuth、远程插件安装或账户配置修改。
 
 专用结构化时间线项覆盖子代理、搜索、查看/生成图片、审查、等待与压缩。搜索只允许无凭据 HTTP(S) 链接；本机图片走已鉴权文件接口，内联图片只允许有大小上限的栅格格式；未知项显示兼容说明而非直接转发完整原始对象。工具耗时和退出码是独立展示字段。
@@ -413,6 +415,7 @@ POST /api/threads
 POST /api/threads/:threadId/resume
 POST /api/threads/:threadId/fork
 POST /api/threads/:threadId/continue
+PATCH /api/threads/:threadId/permissions
 POST /api/threads/:threadId/archive
 ```
 

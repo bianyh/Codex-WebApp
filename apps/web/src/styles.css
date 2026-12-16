@@ -602,3 +602,24 @@ html[data-theme="light"] .profile-pill.official { border-color: #d5c6ea; color: 
   .thread-meta button.profile-pill { min-height: 31px; }
   .continue-dialog select { min-height: 44px; }
 }
+
+.execution-settings-popover .thread-permissions-button, .thread-actions-dialog .thread-permissions-button {
+  width: 100%; display: flex; align-items: center; gap: 7px; padding: 10px 12px;
+  color: var(--soft); font-size: 12px; font-weight: 600; min-height: 42px;
+}
+.execution-settings-popover .thread-permissions-button { background: transparent; border: 0; border-top: 1px solid var(--line); }
+.thread-permissions-button:not(:disabled):hover { background: var(--panel-2); color: var(--blue); }
+.thread-permissions-button small { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted); }
+.thread-permissions-button svg { flex-shrink: 0; }
+.permissions-dialog { width: min(420px, 100%); min-width: 0; }
+.permissions-title { font-size: 13px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; color: var(--muted); margin: 8px 0 18px; }
+.permissions-dialog fieldset { gap: 12px; }
+.permissions-dialog label { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; align-items: center; font-size: 13px; }
+.permissions-dialog select { min-width: 0; padding: 8px 10px; min-height: 40px; color: inherit; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; }
+.permissions-dialog .file-error { overflow-wrap: anywhere; }
+.permission-warning { color: var(--orange); background: #f4b57512; border-radius: 6px; padding: 9px 12px; font-size: 12px; line-height: 1.6; }
+html[data-theme="light"] .permission-warning { color: #8e4b10; background: #fff4e0; }
+@media (max-width: 720px) {
+  .permissions-dialog { width: 100%; }
+  .permissions-dialog select { min-height: 44px; }
+}

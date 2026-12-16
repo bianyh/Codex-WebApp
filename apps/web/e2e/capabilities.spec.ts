@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 const origin = "http://10.0.0.123:8787";
-const thread = { id: "capabilities", title: "Capabilities", cwd: "/tmp", status: "completed", model: "test-model", canRetry: true, runtimeSettings: { model: "test-model", effort: "medium", mode: "default" } };
+const thread = { id: "capabilities", title: "Capabilities", cwd: "/tmp", status: "completed", model: "test-model", canRetry: true, runtimeSettings: { sandbox: "readOnly", approvalPolicy: "on-request", model: "test-model", effort: "medium", mode: "default" } };
 const model = { id: "test", model: "test-model", displayName: "Test", isDefault: true, inputModalities: ["text"], supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "" }, { reasoningEffort: "high", description: "" }], serviceTiers: [{ id: "priority", name: "Fast", description: "" }] };
 
 async function open(page: Page) {
@@ -22,6 +22,12 @@ async function open(page: Page) {
       else if (url.pathname === "/api/models") data = [model];
       else if (url.pathname === "/api/threads") data = { threads: [snapshot.thread], nextCursor: url.searchParams.has("cursor") ? null : "next" };
       else if (url.pathname.endsWith("/goal")) data = { goal: null, supported: true, canControl: true };
+      else if (url.pathname.endsWith("/permissions") && method === "PATCH") {
+        const patch = request.postDataJSON();
+        const previous = snapshot.thread.runtimeSettings;
+        const sandbox = ({ "danger-full-access": "dangerFullAccess", "workspace-write": "workspaceWrite", "read-only": "readOnly" } as Record<string, string>)[patch.sandbox] ?? previous.sandbox;
+        data = snapshot.thread.runtimeSettings = { ...previous, sandbox, approvalPolicy: patch.approvalPolicy ?? previous.approvalPolicy };
+      }
       else if (url.pathname.endsWith("/queue")) {
         if (method === "PATCH") { const body = request.postDataJSON(); if (body.action === "edit") queue = queue.map((entry) => entry.id === body.id ? { ...entry, text: body.text } : entry); if (body.action === "delete") queue = queue.filter((entry) => entry.id !== body.id); if (body.action === "reorder") queue = body.ids.map((id: string) => queue.find((entry) => entry.id === id)!); send({ type: "turn_queue_state", threadId: thread.id, queue }); } data = queue;
       } else if (url.pathname.endsWith("/compact")) { send({ type: "thread_event", threadId: thread.id, event: { method: "thread/compacted", params: {} } }); data = null; }
@@ -208,4 +214,61 @@ test("tablet dark theme context drawer keeps queue controls accessible", async (
   await tab("队列"); await expect(panel.getByRole("button", { name: "编辑指令 1", exact: true })).toBeVisible();
   expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true); expect(errors).toEqual([]);
+});
+
+for (const mobile of [true, false]) test(`edit current thread permissions in place on ${mobile ? "mobile" : "desktop"}`, async ({ page }) => {
+  if (mobile) await page.setViewportSize({ width: 375, height: 760 });
+  const { errors, mutations, actions } = await open(page);
+  const draft = page.locator(".composer textarea");
+  await draft.fill("Keep this unsent");
+  const trigger = page.getByRole("button", { name: "会话权限", exact: true });
+  const dialog = page.getByRole("dialog", { name: "会话权限", exact: true });
+  await page.getByRole("button", { name: "线程操作", exact: true }).click();
+  await expect(trigger).toContainText("只读 · 按需审批");
+  await trigger.click();
+  await expect(dialog.getByLabel("沙箱")).toHaveValue("read-only");
+  await expect(dialog.getByLabel("审批策略")).toHaveValue("on-request");
+  const save = dialog.getByRole("button", { name: "保存权限" });
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel("沙箱").selectOption("danger-full-access");
+  await dialog.getByLabel("审批策略").selectOption("never");
+  await expect(dialog).toContainText("可访问网络");
+  await expect(dialog).toContainText("不会请求额外授权");
+  await expect(dialog).toContainText("已排队的 2 条指令");
+  expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect(mutations).toEqual([{ method: "PATCH", url: "/api/threads/capabilities/permissions", body: { sandbox: "danger-full-access", approvalPolicy: "never" } }]);
+  await expect(draft).toHaveValue("Keep this unsent");
+  await expect(page.locator(".user-message")).toContainText("Initial prompt");
+  await page.reload();
+  await expect(page.locator(".user-message")).toContainText("Initial prompt");
+  await page.getByRole("button", { name: "下一轮执行设置" }).click();
+  await expect(trigger).toContainText("完全访问 · 不审批");
+  await trigger.click();
+  await dialog.getByLabel("审批策略").selectOption("untrusted");
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect(mutations.at(-1)?.body).toEqual({ approvalPolicy: "untrusted" });
+  expect(actions.every((action) => action.type === "subscribe_thread")).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test("permission changes show conflicts and cannot modify a running external conversation", async ({ page }) => {
+  const { emit } = await open(page);
+  await page.route(`${origin}/api/threads/capabilities/permissions`, (route) =>
+    route.fulfill({ status: 409, json: { ok: false, error: { message: "本机策略拒绝此操作" } } }));
+  await page.getByRole("button", { name: "线程操作", exact: true }).click();
+  await page.getByRole("button", { name: "会话权限", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "会话权限" });
+  await dialog.getByLabel("沙箱").selectOption("workspace-write");
+  await dialog.getByRole("button", { name: "保存权限" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("本机策略拒绝此操作");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  emit({ type: "thread_activity", activity: { threadId: thread.id, status: "running", activitySource: "external", activeTurnId: "external" } });
+  await page.getByRole("button", { name: "线程操作", exact: true }).click();
+  await page.getByRole("button", { name: "会话权限", exact: true }).click();
+  await expect(dialog.getByLabel("沙箱")).toHaveValue("read-only");
+  await expect(dialog.getByLabel("沙箱")).toBeDisabled();
+  await expect(dialog.getByRole("alert")).toContainText("其他 Codex 窗口");
 });
