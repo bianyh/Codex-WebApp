@@ -290,3 +290,36 @@ test("permission changes show conflicts and cannot modify a running external con
   await expect(dialog.getByLabel("沙箱")).toBeDisabled();
   await expect(dialog.getByRole("alert")).toContainText("其他 Codex 窗口");
 });
+
+test("wallpaper rejects portrait on desktop, covers without stretching, persists and falls back", async ({ page }) => {
+  let calls = 0, offline = false;
+  await page.route(/^https:\/\/www\.(loliapi\.com|dmoe\.cc)\//, async route => {
+    calls++;
+    if (offline) return route.abort();
+    const dims = calls === 1 ? 'width="720" height="1280"' : 'width="1600" height="1000"';
+    await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" ' + dims + '><rect width="100%" height="100%" fill="blue"/></svg>' });
+  });
+  const { errors } = await open(page);
+  expect(calls).toBe(0);
+  await page.getByRole("button", {name:"打开设置"}).click();
+  await page.getByRole("button", {name:"浅色", exact:true}).click();
+  await page.getByRole("button", {name:"二次元"}).click();
+  const img = page.locator(".wallpaper-layer img");
+  await expect(img).toBeVisible();
+  await expect(img).toHaveCSS("object-fit", "cover");
+  expect(calls).toBe(2);
+  await page.locator(".skin-controls input").first().fill("48");
+  await page.reload();
+  await expect(img).toBeVisible();
+  await expect(page.locator(".wallpaper-layer")).toHaveCSS("opacity","0.48");
+  await expect(page.locator(".main-column")).toHaveCSS("background-color","rgba(0, 0, 0, 0)");
+  await expect(page.locator(".timeline")).toHaveCSS("background-color","rgba(0, 0, 0, 0)");
+  offline = true;
+  await page.getByRole("button", {name:"打开设置"}).click();
+  await page.getByRole("button", {name:"换一张"}).click();
+  await expect(page.getByText(/未取得合适的图片/)).toBeVisible();
+  await expect(img).toHaveCount(0);
+  await page.getByRole("button", {name:"极简",exact:true}).click();
+  await expect(page.locator(".wallpaper-layer")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

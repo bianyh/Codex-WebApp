@@ -8,6 +8,7 @@ for (const mobile of [false, true]) test(`official device login, models and thre
   if (mobile) await page.setViewportSize({ width: 375, height: 770 });
   const sent: Record<string, unknown>[] = [];
   let signedIn = false;
+  const queries: string[] = [];
   let createdProfile: string | undefined;
   await page.addInitScript(() => {
     (window as Window & { __openedUrls?: string[] }).__openedUrls = [];
@@ -22,6 +23,13 @@ for (const mobile of [false, true]) test(`official device login, models and thre
     if (url.pathname.startsWith("/api/")) {
       let data: unknown = [];
       if (url.pathname === "/api/auth/me") data = { authenticated: true };
+      else if (url.pathname === "/api/profiles/official/quotas") {
+        queries.push(request.method());
+        data = { available: true, updatedAt: Date.now(), entries: [{ id: "test", name: "Codex", primary: { usedPercent: request.method() === "GET" ? 40 : 50 } }] };
+      } else if (url.pathname === "/api/runtime/status") {
+        const empty = { available: true, entries: [] };
+        data = { quotas: empty, skills: empty, plugins: empty, mcp: empty, hooks: empty };
+      }
       else if (url.pathname === "/api/profiles") data = { api: { available: true, signedIn: true }, official: { available: true, signedIn, proxyConfigured: true } };
       else if (url.pathname === "/api/profiles/official/login/start" && request.method() === "POST") data = { verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD-EFGH" };
       else if (url.pathname === "/api/threads" && request.method() === "GET") data = { threads: [{ id: "api-thread", title: "API conversation", cwd: "/tmp", status: "idle", profile: "api" }], nextCursor: null };
@@ -83,6 +91,15 @@ for (const mobile of [false, true]) test(`official device login, models and thre
   await page.locator(".composer textarea").fill("Test");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect.poll(() => sent.at(-1)).toMatchObject({ threadId: "official-thread", model: "ChatGPT model" });
+  if (mobile) await page.getByRole("button", { name: "切换上下文侧栏", exact: true }).click();
+  const panel = page.locator(".context-panel:visible");
+  await panel.getByRole("button", { name: "状态", exact: true }).click();
+  await expect(panel).toContainText("剩余 60%");
+  expect(queries).toEqual(["GET"]);
+  await panel.getByRole("button", { name: "更新额度" }).click();
+  await expect(panel).toContainText("剩余 50%");
+  expect(queries).toEqual(["GET", "POST"]);
+  if (mobile) await page.locator(".context-panel:visible").getByRole("button", { name: /关闭/ }).first().click();
   await page.getByRole("button", { name: "打开设置" }).click();
   await expect(page.getByRole("dialog").getByText("官方 Codex 账号已登录")).toBeVisible();
 });

@@ -16,6 +16,7 @@ import { errorTextFromRaw, itemFromRaw, planFromRaw, statusFromRaw, tokenUsageFr
 import { CodexProfiles } from "./codexProfiles.js";
 import { goalFromRaw, goalUnsupported, goalUpdateSchema } from "./goal.js";
 import { executionSettingsSchema, permissionUpdateSchema } from "./executionSettings.js";
+import { QuotaCache } from "./quotaCache.js";
 import { inventoryFromRaw, quotasFromRaw, runtimeSettingsFromRaw } from "./runtimeMapping.js";
 import type { CodexProfile, ProfilesStatus, ExecutionSettings, QueueEntry, RuntimeInventory, RuntimeSettings } from "./types.js";
 import { ExternalCodexController } from "./externalCodex.js";
@@ -34,6 +35,10 @@ import type { ConsoleEvent, GoalState, ModelOption, ThreadSnapshot, ThreadStatus
 
 const daemon = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } });
 const codex = new CodexProfiles();
+const officialQuota = new QuotaCache(async () => {
+  await codex.requireLogin("official");
+  return codex.official.request("account/rateLimits/read", {}, 30000);
+});
 const sockets = new Set<WebSocket>();
 const eventBuffer: ConsoleEvent[] = [];
 const snapshots = new Map<string, ThreadSnapshot>();
@@ -441,6 +446,8 @@ function updateSnapshot(event: ConsoleEvent): void {
 
 codex.onEvent((event) => {
   if (event.sourceMethod === "profile/changed") {
+    officialQuota.clear();
+    if (!event.event.failed) void officialQuota.refresh();
     broadcast({ type: "profile_changed", failed: event.event.failed === true });
     return;
   }
@@ -1058,6 +1065,15 @@ async function buildServer(): Promise<void> {
     }); return ok(request, queuedTurns.get(request.params.threadId) ?? []); }
     catch (error) { return reply.code(409).send(failure(request, "queue_changed", error instanceof Error ? error.message : "队列操作失败")); }
   });
+  daemon.route({
+    method: ["GET", "POST"], url: "/api/profiles/official/quotas",
+    handler: async (request, reply) => {
+      if (!(await requireAuth(request, reply))) return;
+      reply.header("Cache-Control", "private, no-store");
+      if (request.method === "POST") await officialQuota.refresh();
+      return ok(request, officialQuota.read());
+    },
+  });
   daemon.get<{ Querystring: { threadId?: string } }>("/api/runtime/status", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     const id = request.query.threadId;
@@ -1068,7 +1084,7 @@ async function buildServer(): Promise<void> {
     const unavailable = { available: false, error: "当前 Codex 版本、配置或模型提供商不提供此状态", entries: [] };
     const read = async (method: string, params: unknown, map: (raw: unknown) => unknown) => { try { return map(await server.request(method, params, 12000)); } catch { return unavailable; } };
     const [quotas, mcp, skills, plugins, hooks] = await Promise.all([
-      read("account/rateLimits/read", {}, quotasFromRaw),
+      server === codex.official ? officialQuota.read() : read("account/rateLimits/read", {}, quotasFromRaw),
       (async () => {
         try {
           const data: unknown[] = []; let cursor: string | null = null; const seen = new Set<string>();
@@ -1280,7 +1296,9 @@ const cliHandled = await runCli();
 if (!cliHandled) {
   await buildServer();
   await daemon.listen({ host: config.host, port: config.port });
-  void codex.start().catch(() => daemon.log.warn("Codex app-server 初始化失败，发送请求时将重试"));
+  void codex.start().then(() => {
+    if (codex.configured) void officialQuota.refresh();
+  }).catch(() => daemon.log.warn("Codex app-server 初始化失败，发送请求时将重试"));
   daemon.log.info(`Codex Console listening on http://${config.host}:${config.port}`);
   process.once("SIGINT", async () => { await codex.stop(); await daemon.close(); process.exit(0); });
   process.once("SIGTERM", async () => { await codex.stop(); await daemon.close(); process.exit(0); });

@@ -86,6 +86,7 @@ import { ContinueDialog } from "./ContinueDialog";
 import type { ContinuationInput } from "../../daemon/src/profileContinuation";
 import { NewThreadDialog } from "./NewThreadDialog";
 import { SettingsDialog } from "./SettingsDialog";
+import { useWallpaper } from "./Wallpaper";
 import { CommandPanel } from "./CommandPanel";
 import { createCommandId } from "./commandId";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -971,7 +972,7 @@ function ContextPanel({
         )}
         {tab === "usage" && <UsagePanel snapshot={snapshot} queueLength={queue.length} api={api} />}
         {tab === "queue" && <QueuePanel threadId={snapshot?.thread.id} queue={queue} api={api} onUpdate={onQueueUpdate} />}
-        {tab === "status" && active && <RuntimeStatusPanel threadId={snapshot?.thread.id} api={api} />}
+        {tab === "status" && active && <RuntimeStatusPanel key={snapshot?.thread.id} official={snapshot?.thread.profile === "official"} threadId={snapshot?.thread.id} api={api} />}
         <div className={`command-panel-host ${tab === "terminal" ? "active" : ""}`}>
           <CommandPanel cwd={snapshot?.thread.cwd} />
         </div>
@@ -982,6 +983,7 @@ function ContextPanel({
 
 function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
+  const wallpaper = useWallpaper(authenticated === true);
   const [threads, setThreads] = useState<Thread[]>([]);
   const paginatedThreadList = useRef(false);
   const [threadQuery, setThreadQuery] = useState("");
@@ -1951,6 +1953,7 @@ function App() {
   };
   return (
     <SidebarLayout leftCollapsed={leftSidebarCollapsed} rightCollapsed={rightSidebarCollapsed}>
+      {wallpaper.background}
       <ThreadDrawer
         threads={threads}
         selected={selected}
@@ -2364,6 +2367,7 @@ function App() {
       )}
       {settingsOpen && (
         <SettingsDialog
+          skinControls={wallpaper.controls}
           theme={theme}
           profiles={profiles}
           models={models}

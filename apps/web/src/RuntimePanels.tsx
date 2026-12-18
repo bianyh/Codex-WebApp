@@ -91,7 +91,7 @@ export function UsagePanel({ snapshot, queueLength, api }: { snapshot: Snapshot 
   </section>;
 }
 
-export function RuntimeStatusPanel({ threadId, api }: { threadId?: string; api: Api }) {
+export function RuntimeStatusPanel({ threadId, api, official }: { official?: boolean; threadId?: string; api: Api }) {
   const [data, setData] = useState<RuntimeInventory | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -105,15 +105,60 @@ export function RuntimeStatusPanel({ threadId, api }: { threadId?: string; api: 
   return <section className="runtime-panel" aria-label="Codex 能力状态">
     <div className="usage-row"><h4>账户与能力状态</h4><button className="icon-button" disabled={busy} aria-label="刷新能力状态" onClick={() => setRefresh((value) => value + 1)}><RefreshCw size={16} className={busy ? "spin" : ""} /></button></div>
     <p className="muted">只读本机 Codex 状态；不执行安装、登录或配置修改。不显示凭据和原始配置。</p>
+    {official && <OfficialQuota api={api} />}
     {busy && !data && <p>正在读取…</p>}{error && <p role="alert" className="file-error">{error}</p>}
     {data && <>
-      <h4>账户配额</h4>{data.quotas.error && <p className="muted">{data.quotas.error}</p>}
-      {data.quotas.ordinaryUsageAllowed === false && <p className="file-error">账户当前不允许普通额度使用；以 Codex 后端状态为准。</p>}
-      {!data.quotas.entries.length && <p className="muted">没有可用配额数据（第三方 API 可能不提供）</p>}
-      {data.quotas.entries.map((quota) => <article className="inventory-entry" key={quota.id}><strong>{quota.name} {quota.planType ?? ""}</strong>{quota.reached && <p>{quota.reached}</p>}
-        {[quota.primary, quota.secondary].map((window, index) => window && <div key={index}><div className="usage-row"><span>{window.windowDurationMins ? `${window.windowDurationMins} 分钟窗口` : index ? "次额度" : "主额度"}</span><strong>已用 {window.usedPercent}%</strong></div><progress max={100} value={Math.min(100, window.usedPercent)} />{window.resetsAt && <small>重置时间：{new Date(window.resetsAt * 1000).toLocaleString()}</small>}</div>)}
-      </article>)}
+      {!official && <><h4>账户配额</h4><QuotaDetails quotas={data.quotas} /></>}
       {([ ["mcp", "MCP 服务器"], ["skills", "Skills"], ["plugins", "已安装插件"], ["hooks", "Hooks"] ] as const).map(([key, label]) => <section key={key}><h4>{label}</h4>{data[key].error && <p className="muted">{data[key].error}</p>}{!data[key].entries.length && <p className="muted">{data[key].available ? "当前没有条目" : "不可用"}</p>}{data[key].entries.map((entry, index) => <article key={`${entry.id}-${index}`} className="inventory-entry"><div className="usage-row"><strong>{entry.name}</strong><span>{entry.status}</span></div>{entry.description && <p>{entry.description}</p>}{entry.toolCount !== undefined && <small>{entry.toolCount} 个工具</small>}{entry.path && <small className="inventory-path">{entry.path}</small>}</article>)}</section>)}
     </>}
+  </section>;
+}
+
+type Quotas = RuntimeInventory["quotas"];
+
+function QuotaDetails({ quotas }: { quotas: Quotas }) {
+  return <>
+      {quotas.error && <p className="muted">{quotas.error}</p>}
+      {quotas.ordinaryUsageAllowed === false && <p className="file-error">账户当前不允许普通额度使用；以 Codex 后端状态为准。</p>}
+      {!quotas.refreshing && !quotas.error && !quotas.entries.length && <p className="muted">没有可用配额数据（第三方 API 可能不提供）</p>}
+      {quotas.entries.map((quota) => <article className="inventory-entry" key={quota.id}><strong>{quota.name} {quota.planType ?? ""}</strong>{quota.reached && <p>{quota.reached}</p>}
+        {[quota.primary, quota.secondary].map((window, index) => window && <div key={index}><div className="usage-row"><span>{window.windowDurationMins ? `${window.windowDurationMins} 分钟窗口` : index ? "次额度" : "主额度"}</span><strong>剩余 {Math.max(0, 100 - window.usedPercent)}% · 已用 {window.usedPercent}%</strong></div><progress max={100} value={Math.min(100, window.usedPercent)} />{window.resetsAt && <small>重置时间：{new Date(window.resetsAt * 1000).toLocaleString()}</small>}</div>)}
+      </article>)}
+  </>;
+}
+
+function OfficialQuota({ api }: { api: Api }) {
+  const [quotas, setQuotas] = useState<Quotas>();
+  const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    let timer: number;
+    async function load(force: boolean) {
+      try {
+        const result = await api<Quotas>("/api/profiles/official/quotas", force ? { method: "POST", body: "{}" } : {});
+        if (cancelled) return;
+        setQuotas(result);
+        setError("");
+        setBusy(Boolean(result.refreshing));
+        timer = window.setTimeout(() => load(false), result.refreshing ? 1500 : 60000);
+      } catch {
+        if (!cancelled) { setError("读取额度失败，请重试"); setBusy(false); }
+      }
+    }
+    setBusy(true);
+    void load(refresh > 0);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [api, refresh]);
+  return <section>
+    <div className="usage-row"><h4>账户配额</h4>
+      <button className="secondary-button" disabled={busy} onClick={() => setRefresh(n => n + 1)}>
+        {busy ? "正在更新…" : "更新额度"}
+      </button>
+    </div>
+    {quotas?.updatedAt && <small>上次更新 {new Date(quotas.updatedAt).toLocaleString()}</small>}
+    {error && <p role="alert">{error}</p>}
+    {quotas && <QuotaDetails quotas={quotas} />}
   </section>;
 }

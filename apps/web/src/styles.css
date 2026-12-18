@@ -623,3 +623,26 @@ html[data-theme="light"] .permission-warning { color: #8e4b10; background: #fff4
   .permissions-dialog { width: 100%; }
   .permissions-dialog select { min-height: 44px; }
 }
+
+/* A single viewport image behind all three columns, only after decode. */
+.wallpaper-layer { position: absolute; inset: 0; pointer-events: none; z-index: -1; }
+.wallpaper-layer img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; }
+.app-shell:has(> .wallpaper-layer img) { isolation: isolate; }
+html[data-theme] .app-shell:has(> .wallpaper-layer img) :is(.main-column, .timeline) { background: transparent; }
+html[data-theme] .app-shell:has(> .wallpaper-layer img) :is(.topbar,.timeline .message-body) {
+  background: color-mix(in srgb, var(--bg) 54%, transparent);
+}
+.app-shell:has(> .wallpaper-layer img) .timeline .message-body { padding: 10px 14px; border-radius: 12px; }
+@media (min-width: 721px) {
+  html[data-theme] .app-shell:has(> .wallpaper-layer img) > .drawer,
+  html[data-theme] .app-shell:has(> .wallpaper-layer img) > .context-desktop .context-panel {
+    background: color-mix(in srgb, var(--panel) 68%, transparent);
+  }
+}
+.skin-controls { display: grid; gap: 12px; margin-top: 10px; min-width: 0; }
+.skin-controls label { display: grid; grid-template-columns: 5em minmax(0,1fr) 4em; gap: 8px; align-items: center; font-size: 13px; }
+.skin-controls input { width: 100%; min-width: 0; accent-color: var(--blue); }
+.skin-controls output { text-align: right; font-variant-numeric: tabular-nums; }
+.skin-info { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.skin-info button { flex-shrink: 0; }
+.skin-info span, .skin-controls small { color: var(--muted); font-size: 12px; }

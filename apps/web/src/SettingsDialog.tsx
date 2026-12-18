@@ -4,6 +4,7 @@ import { OfficialAccount, type ProfileControls } from "./OfficialAccount";
 import type { ModelOption, ThemeMode } from "./types";
 
 export function SettingsDialog({
+  skinControls,
   profiles,
   theme,
   models,
@@ -15,6 +16,7 @@ export function SettingsDialog({
   onClose,
 }: {
   profiles: ProfileControls;
+  skinControls: React.ReactNode;
   theme: ThemeMode;
   models: ModelOption[];
   defaultModel: string;
@@ -83,13 +85,16 @@ export function SettingsDialog({
               <Palette size={16} />
               <div><strong>外观</strong><span>页面主题</span></div>
             </div>
-            <div className="theme-segment" role="group" aria-label="页面主题">
-              <button className={theme === "light" ? "active" : ""} onClick={() => onThemeChange("light")}>
-                <Sun size={16} />浅色
-              </button>
-              <button className={theme === "dark" ? "active" : ""} onClick={() => onThemeChange("dark")}>
-                <Moon size={16} />深色
-              </button>
+            <div>
+              <div className="theme-segment" role="group" aria-label="页面主题">
+                <button className={theme === "light" ? "active" : ""} onClick={() => onThemeChange("light")}>
+                  <Sun size={16} />浅色
+                </button>
+                <button className={theme === "dark" ? "active" : ""} onClick={() => onThemeChange("dark")}>
+                  <Moon size={16} />深色
+                </button>
+              </div>
+              {skinControls}
             </div>
           </section>
           <section className="settings-section">

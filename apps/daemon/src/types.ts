@@ -45,7 +45,7 @@ export type InventoryEntry = { id: string; name: string; status?: string; descri
 export type StatusSection = { available: boolean; error?: string; entries: InventoryEntry[] };
 export type QuotaWindow = { usedPercent: number; windowDurationMins?: number; resetsAt?: number };
 export type Quota = { id: string; name: string; planType?: string; reached?: string; primary?: QuotaWindow; secondary?: QuotaWindow };
-export type RuntimeInventory = { quotas: { available: boolean; error?: string; ordinaryUsageAllowed?: boolean | null; entries: Quota[] }; mcp: StatusSection; skills: StatusSection; plugins: StatusSection; hooks: StatusSection };
+export type RuntimeInventory = { quotas: { updatedAt?: number; refreshing?: boolean; available: boolean; error?: string; ordinaryUsageAllowed?: boolean | null; entries: Quota[] }; mcp: StatusSection; skills: StatusSection; plugins: StatusSection; hooks: StatusSection };
 
 export type ThreadSummary = {
   id: string;
