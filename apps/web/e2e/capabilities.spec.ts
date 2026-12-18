@@ -206,6 +206,24 @@ test("expanding execution details stays open as a long running thread receives n
   expect(errors).toEqual([]);
 });
 
+test("manually expanded process stays visible across reload and history hydration", async ({ page }) => {
+  const { emit, errors } = await open(page);
+  const history = { type: "thread_snapshot", snapshot: { thread, pendingRequests: [], items: [
+    { id: "u", kind: "user", text: "Initial prompt" },
+    { id: "cmd", kind: "command", command: "printf done" },
+    { id: "a", kind: "agent", text: "Done", status: "final_answer" },
+  ] } };
+  emit(history);
+  await page.getByRole("button", { name: /展开执行过程/ }).click();
+  await expect(page.locator(".command-card")).toBeVisible();
+  await page.reload();
+  await expect(page.locator(".user-message")).toContainText("Initial prompt");
+  emit(history);
+  await expect(page.locator(".command-card")).toBeVisible();
+  await expect(page.locator(".command-card")).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
 test("tablet dark theme context drawer keeps queue controls accessible", async ({ page }) => {
   await page.setViewportSize({ width: 768, height: 1024 });
   const { panel, tab, errors } = await open(page);

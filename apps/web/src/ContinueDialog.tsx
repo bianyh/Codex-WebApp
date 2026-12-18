@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ArrowRightLeft, LoaderCircle, X } from "lucide-react";
 import type { ContinuationInput } from "../../daemon/src/profileContinuation";
 import type { ModelOption, Thread } from "./types";
+import { permissionSummary } from "./ThreadPermissions";
 import { OfficialAccount, type ProfileControls } from "./OfficialAccount";
 
 const ranges = [30, 10, 1] as const;
@@ -53,6 +54,7 @@ export function ContinueDialog({ thread, profiles, models, blocked, onContinue, 
         <ArrowRight size={16} />
         <span className={`profile-pill ${profile}`}>{target}</span>
       </div>
+      <p>沿用原会话权限 · {permissionSummary(thread.runtimeSettings) || "切换时核对沙箱和审批策略"}</p>
       <p className="muted">将用新的 ID 在同一工作目录续聊，原对话保留。仅带入提问和最终回复的文字，历史附件、执行过程和目标留在原会话。</p>
       {profile === "official" && !profiles.status?.official.signedIn && <OfficialAccount profiles={profiles} />}
       <fieldset disabled={busy}>

@@ -7,6 +7,7 @@ import { CodexProcess, summaryFromRaw } from "./codex.js";
 import type { CodexProfile, DeviceLogin, ProfileStatus, ThreadSnapshot, ThreadSummary, ConsoleEvent } from "./types.js";
 import type { ThreadForkInput } from "./threadFork.js";
 import { withConversationTranscript, type ContinuationInput } from "./profileContinuation.js";
+import { permissionsFromRuntime } from "./permissions.js";
 import { resolveServerDirectory } from "./serverDirectory.js";
 
 const cursorSchema = z.object({ api: z.string().nullable(), official: z.string().nullable() });
@@ -269,9 +270,16 @@ export class CodexProfiles {
     const target = this[profile];
     const turns = await owner.conversationTurns(id, recentTurns);
     if (!turns.length) throw new Error("原会话没有可继续的问答");
-    const sandbox = owner.runtimeSettings(id)?.sandbox ?? source.runtimeSettings?.sandbox;
+    // After a restart thread/read may have no effective settings. Resume without replaying turns.
+    let settings = owner.runtimeSettings(id) ?? source.runtimeSettings;
+    if (!settings?.sandbox || !settings.approvalPolicy) {
+      if (!await owner.tryTakeControl(id)) throw new Error("无法读取原会话权限，请先在其他 Codex 窗口释放会话");
+      settings = owner.runtimeSettings(id);
+    }
+    const { sandbox, approvalPolicy } = permissionsFromRuntime(settings);
+    if (!sandbox || !approvalPolicy) throw new Error("无法继承原会话权限，请先在会话权限中确认沙箱和审批策略");
     const result = await withConversationTranscript(config.dataDir, cwd, turns, owner.version, (transcript) =>
-      target.forkFromTranscript(transcript, cwd, model, sandbox === "readOnly" || sandbox === "read-only"));
+      target.forkFromTranscript(transcript, cwd, model, { sandbox, approvalPolicy }));
     if (result.thread.id === id || !result.items.length) throw new Error("目标账号未能恢复问答，原会话仍保留");
     return this.snapshot(result, profile);
   }

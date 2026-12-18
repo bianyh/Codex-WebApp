@@ -1,0 +1,76 @@
+import { open, realpath } from "node:fs/promises";
+import type { ThreadSnapshot, TimelineItem } from "./types.js";
+
+function processItem(item: TimelineItem) {
+  return item.kind !== "user" && item.kind !== "system" &&
+    !(item.kind === "agent" && (item.status === "final_answer" || item.status === "final"));
+}
+
+// Only fill gaps in turns still present in the authoritative history. A revert
+// must never resurrect a deleted turn, prompt or final response.
+export function retainProcessItems(snapshot: ThreadSnapshot, previous?: ThreadSnapshot) {
+  if (!previous || snapshot.thread.id !== previous.thread.id) return;
+  const groups = new Map<string, TimelineItem[]>();
+  const present = new Set(snapshot.items.map(item => item.turnId + ":" + item.kind));
+  for (const item of previous.items) {
+    if (!item.turnId || !processItem(item) || item.kind === "agent" || item.kind === "reasoning" ||
+      item.id.startsWith("rollout-tool-") || present.has(item.turnId + ":" + item.kind)) continue;
+    if (!groups.has(item.turnId)) groups.set(item.turnId, []);
+    groups.get(item.turnId)!.push(item);
+  }
+  insertMissing(snapshot, groups);
+}
+
+function insertMissing(snapshot: ThreadSnapshot, groups: Map<string, TimelineItem[]>) {
+  if (!groups.size) return;
+  const last = new Map<string, number>();
+  for (const [index, item] of snapshot.items.entries()) {
+    if (item.turnId && groups.has(item.turnId)) last.set(item.turnId, index);
+  }
+  if (!last.size) return;
+  snapshot.items = snapshot.items.flatMap((item, index) => {
+    if (!item.turnId || last.get(item.turnId) !== index) return [item];
+    const extra = groups.get(item.turnId);
+    if (!extra) return [item];
+    return item.kind === "user" || processItem(item) ? [item, ...extra] : [...extra, item];
+  });
+}
+
+// Legacy thread/read can omit custom tools entirely. Read only a bounded tail
+// of the server-provided rollout, and expose names/times, never raw tool
+// arguments, encrypted reasoning, or private response payloads.
+export async function restoreToolHistory(snapshot: ThreadSnapshot) {
+  const path = snapshot.thread.rolloutPath;
+  if (!path || !path.endsWith(".jsonl")) return;
+  const missing = new Set(snapshot.items.map(item => item.turnId).filter(Boolean));
+  for (const item of snapshot.items) if (processItem(item) && item.kind !== "agent" && item.kind !== "reasoning") missing.delete(item.turnId);
+  if (!missing.size) return;
+  const file = await open(await realpath(path), "r");
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) return;
+    const size = Math.min(stat.size, 8 * 1024 * 1024);
+    const buffer = Buffer.alloc(size);
+    const { bytesRead } = await file.read(buffer, 0, size, stat.size - size);
+    const groups = new Map<string, TimelineItem[]>();
+    let turnId: string | undefined;
+    const seen = new Set<string>();
+    for (const line of buffer.toString("utf8", 0, bytesRead).split("\n")) {
+      if (!line.includes('"task_started"') && !line.includes('"custom_tool_call"') && !line.includes('"function_call"')) continue;
+      let row;
+      try { row = JSON.parse(line); } catch { continue; }
+      const call = row?.payload;
+      if (row?.type === "event_msg" && call?.type === "task_started") {
+        turnId = typeof call.turn_id === "string" && missing.has(call.turn_id) ? call.turn_id : undefined;
+      } else if (turnId && row?.type === "response_item" && (call?.type === "custom_tool_call" || call?.type === "function_call") &&
+        typeof call.name === "string" && typeof call.call_id === "string") {
+        if (seen.has(call.call_id)) continue;
+        seen.add(call.call_id);
+        if (!groups.has(turnId)) groups.set(turnId, []);
+        groups.get(turnId)!.push({ id: "rollout-tool-" + call.call_id, turnId, kind: "mcp", title: call.name.slice(0, 120),
+          createdAt: typeof row.timestamp === "string" ? row.timestamp : undefined, text: "此工具的执行明细未由 Codex 返回。" });
+      }
+    }
+    insertMissing(snapshot, groups);
+  } finally { await file.close(); }
+}

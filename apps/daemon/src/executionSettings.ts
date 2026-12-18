@@ -9,7 +9,7 @@ export const permissionUpdateSchema = z.object({
 
 export const executionSettingsSchema = z.object({
   model: z.string().trim().min(1).max(200).optional(),
-  effort: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]).optional(),
+  effort: z.string().max(80).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/, "推理强度标识无效").optional(),
   serviceTier: z.string().trim().min(1).max(80).optional(),
   mode: z.enum(["default", "plan"]).optional(),
 });

@@ -36,13 +36,17 @@ export function PermissionFields({ value, onChange, initial }: {
   </>;
 }
 
+export function permissionSummary(settings?: RuntimeSettings) {
+  const { sandbox, approvalPolicy } = permissionsFromRuntime(settings);
+  return [sandbox && sandboxLabels[sandbox], approvalPolicy && approvalLabels[approvalPolicy]].filter(Boolean).join(" · ");
+}
+
 export function PermissionsButton({ settings, disabled, onClick }: {
   settings?: RuntimeSettings;
   disabled?: boolean;
   onClick: () => void;
 }) {
-  const { sandbox, approvalPolicy } = permissionsFromRuntime(settings);
-  const summary = [sandbox && sandboxLabels[sandbox], approvalPolicy && approvalLabels[approvalPolicy]].filter(Boolean).join(" · ");
+  const summary = permissionSummary(settings);
   return <button className="thread-permissions-button" type="button" aria-label="会话权限" onClick={onClick} disabled={disabled}>
     <ShieldCheck size={15} />会话权限<small>{summary || "查看与修改"}</small><ChevronRight size={14} />
   </button>;

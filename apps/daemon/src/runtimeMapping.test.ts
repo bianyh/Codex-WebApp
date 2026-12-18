@@ -52,6 +52,16 @@ describe("next-turn settings protocol", () => {
     expect(() => executionParams({ mode: "plan" })).toThrow("选择模型");
     expect(executionSettingsSchema.safeParse({ effort: "unsafe", mode: "agent" }).success).toBe(false);
   });
+  it("forwards model-defined effort identifiers to both turn and plan settings", () => {
+    const model = "gpt-6.3-astra", effort = "persistent";
+    expect(executionParams({ model, effort })).toEqual({ model, effort });
+    expect(executionParams({ model, effort, mode: "plan" })).toMatchObject({
+      effort, collaborationMode: { settings: { reasoning_effort: effort } },
+    });
+    for (const invalid of ["", "high low", "x".repeat(81), 1]) {
+      expect(executionSettingsSchema.safeParse({ effort: invalid }).success).toBe(false);
+    }
+  });
   it("sends native settings on turn start and does not emulate a system prompt", async () => {
     const adapter = new CodexProcess();
     const rpc = vi.spyOn(adapter, "request").mockImplementation(async (method) => method === "thread/resume" ? { model: "test" } : { turn: { id: "turn" } });

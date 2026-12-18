@@ -61,6 +61,7 @@ export type ThreadSummary = {
   canRetry?: boolean;
   activitySource?: "console" | "external";
   rolloutPath?: string;
+  historyMode?: "legacy" | "paginated";
   runtimeSettings?: RuntimeSettings;
 };
 

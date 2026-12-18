@@ -65,21 +65,32 @@ describe("cross-profile continuation", () => {
     const previous = config.dataDir;
     try {
       config.dataDir = dir;
-      const rpc = vi.spyOn(api, "request").mockResolvedValue({ thread: { id: "s", cwd: dir, model: "old-model", turns: [turn] } });
+      const policy = { sandbox: { type: "dangerFullAccess" }, approvalPolicy: "never" };
+      const rpc = vi.spyOn(api, "request").mockImplementation(async (method) => method === "thread/resume"
+        ? policy : { thread: { id: "s", cwd: dir, model: "old-model", turns: [turn] } });
       const target = vi.spyOn(official, "request").mockResolvedValueOnce({ account: null });
       await expect(profiles.continueThread("s", { profile: "api" })).rejects.toThrow("另一个");
       await expect(profiles.continueThread("s", { profile: "official" })).rejects.toThrow("登录");
       vi.spyOn(api, "activeTurnId").mockReturnValueOnce("busy");
       await expect(profiles.continueThread("s", { profile: "official" })).rejects.toThrow("任务");
       target.mockResolvedValueOnce({ account: { type: "chatgpt" } })
-        .mockResolvedValueOnce({ thread: { id: "new" }, model: "new-model" })
+        .mockResolvedValueOnce({ thread: { id: "new" }, model: "new-model", ...policy })
         .mockResolvedValue({ thread: { id: "new", cwd: dir, turns: [turn] } });
       const result = await profiles.continueThread("s", { profile: "official", model: "new-model" });
       expect(result.thread).toMatchObject({ id: "new", profile: "official", cwd: dir });
       expect(profiles.forThread("s")).toBe(api);
       expect(profiles.forThread("new")).toBe(official);
-      expect(rpc.mock.calls.every(([method]) => method === "thread/read")).toBe(true);
-      expect(target).toHaveBeenCalledWith("thread/fork", expect.objectContaining({ model: "new-model", cwd: dir, deferGoalContinuation: true }));
+      expect(rpc).toHaveBeenCalledWith("thread/resume", { threadId: "s", excludeTurns: true });
+      expect(target).toHaveBeenCalledWith("thread/fork", expect.objectContaining({ model: "new-model", cwd: dir,
+        deferGoalContinuation: true, sandbox: "danger-full-access", approvalPolicy: "never" }));
+      const changed = { sandbox: "workspaceWrite", approvalPolicy: "untrusted" };
+      vi.spyOn(official, "runtimeSettings").mockReturnValue(changed);
+      rpc.mockResolvedValueOnce({ thread: { id: "back" }, sandbox: { type: "workspaceWrite" }, approvalPolicy: "untrusted" })
+        .mockResolvedValue({ thread: { id: "back", cwd: dir, turns: [turn] } });
+      const back = await profiles.continueThread("new", { profile: "api" });
+      expect(back.thread.runtimeSettings).toMatchObject(changed);
+      expect(rpc).toHaveBeenCalledWith("thread/fork", expect.objectContaining({ sandbox: "workspace-write", approvalPolicy: "untrusted" }));
+      await expect(profiles.continueThread("new", { profile: "api" })).rejects.toThrow("目标账号未应用");
       expect(target.mock.calls.some(([method]) => method === "turn/start")).toBe(false);
       expect(await readdir(dir)).toEqual([]);
     } finally {

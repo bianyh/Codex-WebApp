@@ -11,7 +11,7 @@ export function ExecutionControls({ models, model, value, onChange, disabled }: 
   return <div className="execution-controls" role="group" aria-label="下一轮执行设置">
     <label>推理强度<select aria-label="推理强度" value={value.effort ?? ""} disabled={disabled} onChange={(event) => onChange({ ...value, effort: event.target.value || undefined })}>
       <option value="">沿用 Codex 设置</option>
-      {(efforts.length ? efforts : selected?.isCustom ? ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].map((reasoningEffort) => ({ reasoningEffort, description: "由自定义提供商验证" })) : []).map((entry) => <option value={entry.reasoningEffort} key={entry.reasoningEffort}>{entry.reasoningEffort}</option>)}
+      {(efforts.length ? efforts : selected?.isCustom ? ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map((reasoningEffort) => ({ reasoningEffort, description: "由自定义提供商验证" })) : []).map((entry) => <option value={entry.reasoningEffort} key={entry.reasoningEffort}>{entry.reasoningEffort}</option>)}
     </select></label>
     <label>服务速度<select aria-label="服务速度" value={value.serviceTier ?? ""} disabled={disabled} onChange={(event) => onChange({ ...value, serviceTier: event.target.value || undefined })}>
       <option value="">沿用 Codex 设置</option><option value="default">标准</option>

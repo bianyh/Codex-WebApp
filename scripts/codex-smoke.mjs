@@ -205,7 +205,9 @@ requires_openai_auth = false
     const before = requests;
     const history = await adapter.conversationTurns(thread.id);
     const continued = await withConversationTranscript(root, root, history, adapter.version,
-      (source) => other.forkFromTranscript(source, root, undefined, true));
+      (source) => other.forkFromTranscript(source, root, undefined, { sandbox: "read-only", approvalPolicy: "never" }));
+    assert.equal(continued.thread.runtimeSettings.sandbox, "readOnly");
+    assert.equal(continued.thread.runtimeSettings.approvalPolicy, "never");
     assert.notEqual(continued.thread.id, thread.id);
     assert.equal(continued.thread.runtimeSettings.modelProvider, "other");
     assert.equal(continued.items.filter((item) => item.kind === "user").length, 2);
@@ -304,7 +306,7 @@ requires_openai_auth = false
   console.log(`Fast indexed thread list: ${fastListMs} ms; authenticated background reconciliation: passed`);
   const controlSend = (action) => controlSocket.send(JSON.stringify({ threadId: controlId, ...action }));
   nextProviderDelay = 3000;
-  controlSend({ type: "start_turn", text: "Queue blocker", model: "smoke-model", effort: "high", serviceTier: "default", mode: "plan" });
+  controlSend({ type: "start_turn", text: "Queue blocker", model: "smoke-model", effort: "persistent", serviceTier: "default", mode: "plan" });
   await until(() => controlEvents.some((event) => event.event?.method === "turn/started"), "plan turn start");
   assert.equal((await http(permissionsUrl, "PATCH", { approvalPolicy: "untrusted" })).sandbox, "readOnly");
   assert.equal((await fetch(`${base}/api/threads/${controlId}/compact`, { method: "POST", headers: { cookie, "content-type": "application/json" }, body: "{}" })).status, 409);

@@ -22,6 +22,7 @@ import { ExternalCodexController } from "./externalCodex.js";
 import { ThreadActivityTracker, type ThreadActivity } from "./threadActivity.js";
 import { ThreadIndexReconciler } from "./threadIndex.js";
 import { threadForkSchema } from "./threadFork.js";
+import { retainProcessItems, restoreToolHistory } from "./processHistory.js";
 import { continuationSchema } from "./profileContinuation.js";
 import { runWorkspaceCommand } from "./workspaceCommand.js";
 import { resolveServerDirectory, resolveServerPath } from "./serverDirectory.js";
@@ -76,6 +77,15 @@ function failure(request: { id: string | number }, code: string, message: string
 function publicThread(thread: ThreadSummary): ThreadSummary {
   const { rolloutPath: _rolloutPath, ...value } = thread;
   return { ...value, runtimeSettings: codex.forThread(thread.id).runtimeSettings(thread.id) ?? value.runtimeSettings };
+}
+
+async function refreshedSnapshot(id: string) {
+  const snapshot = await codex.readThread(id);
+  retainProcessItems(snapshot, snapshots.get(id));
+  if (snapshot.historyDetail === "summary" || snapshot.thread.historyMode === "legacy") {
+    await restoreToolHistory(snapshot).catch(() => { /* An unavailable rollout must not block history. */ });
+  }
+  return snapshot;
 }
 
 function publicSnapshot(snapshot: ThreadSnapshot): ThreadSnapshot {
@@ -458,7 +468,7 @@ async function refreshThreadActivities(): Promise<void> {
     const justFinishedExternalRun = changed && previous?.status === "running" && activity.status !== "running" && [...subscriptions.values()].includes(thread.id);
     if (isObservedExternalRun || justFinishedExternalRun) {
       try {
-        const fresh = await codex.readThread(thread.id);
+        const fresh = await refreshedSnapshot(thread.id);
         fresh.thread = { ...fresh.thread, ...thread };
         snapshots.set(thread.id, fresh);
         broadcast({ type: "thread_snapshot", eventId: randomUUID(), snapshot: publicSnapshot(fresh) }, thread.id);
@@ -898,7 +908,7 @@ async function buildServer(): Promise<void> {
   daemon.get<{ Params: { threadId: string } }>("/api/threads/:threadId", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     try {
-      const snapshot = await codex.readThread(request.params.threadId);
+      const snapshot = await refreshedSnapshot(request.params.threadId);
       snapshot.compaction = snapshots.get(snapshot.thread.id)?.compaction;
       snapshot.tokenUsage = snapshots.get(snapshot.thread.id)?.tokenUsage ?? snapshot.tokenUsage;
       snapshot.thread = await activityTracker.enrich(snapshot.thread);
@@ -1129,7 +1139,7 @@ async function buildServer(): Promise<void> {
             subscriptions.set(socket, action.threadId);
             let snapshot = snapshots.get(action.threadId);
             if (!snapshot) {
-              snapshot = await codex.readThread(action.threadId);
+              snapshot = await refreshedSnapshot(action.threadId);
               snapshot.thread = await activityTracker.enrich(snapshot.thread);
               knownThreads.set(snapshot.thread.id, snapshot.thread);
               snapshots.set(action.threadId, snapshot);

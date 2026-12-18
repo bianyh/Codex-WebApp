@@ -1131,7 +1131,8 @@ function App() {
   }, [attachments]);
   useEffect(() => {
     if (!selected || snapshot?.thread.id !== selected) return;
-    setProcessExpanded(turnIsActive && (snapshot?.items.length ?? 0) <= TIMELINE_MAX_ITEMS);
+    const saved = sessionStorage.getItem("process-expanded:" + selected);
+    setProcessExpanded(saved === null ? turnIsActive && (snapshot?.items.length ?? 0) <= TIMELINE_MAX_ITEMS : saved === "true");
   }, [selected, snapshot?.thread.id, turnIsActive]);
   useEffect(() => () => {
     for (const attachment of attachmentsRef.current) {
@@ -2092,7 +2093,10 @@ function App() {
                 cwd={snapshot.thread.cwd}
                 isRunning={turnIsActive}
                 processExpanded={processExpanded}
-                onToggleProcess={() => setProcessExpanded((value) => !value)}
+                onToggleProcess={() => {
+                  sessionStorage.setItem("process-expanded:" + snapshot.thread.id, String(!processExpanded));
+                  setProcessExpanded(!processExpanded);
+                }}
                 lastUserItem={lastUserItem}
                 canEditLastMessage={snapshot.thread.canRetry === true}
                 editUnavailableReason="该线程仍被另一个 Codex 窗口占用，请关闭原窗口或从本控制台打开后再编辑"

@@ -135,7 +135,7 @@ describe("history and resend compatibility", () => {
     const rpc = vi.spyOn(process, "request").mockImplementation(async (method, params) => {
       const input = params as Record<string, unknown>;
       if (method === "thread/read") return { thread: { id: "t", historyMode: "paginated" } };
-      if (method === "thread/turns/list") return input.sortDirection === "desc"
+      if (method === "thread/turns/list") return input.itemsView === "summary" && input.sortDirection === "desc"
         ? { data: [{ id: "last", status: "completed", items: [] }], nextCursor: "older" }
         : { data: [{ id: "first", status: "completed", items: [] }], nextCursor: null };
       return {};
@@ -145,6 +145,18 @@ describe("history and resend compatibility", () => {
     expect(rpc).toHaveBeenCalledWith("thread/turns/list", { threadId: "t", limit: 1, sortDirection: "desc", itemsView: "summary" });
     expect(rpc).toHaveBeenCalledWith("thread/revert", { threadId: "t", beforeTurnId: "last" });
     expect(rpc.mock.calls.some(([method]) => method === "thread/rollback")).toBe(false);
+  });
+  it("keeps recent full turns in chronological order when an older page stalls", async () => {
+    const adapter = new CodexProcess();
+    const rpc = vi.spyOn(adapter, "request").mockImplementation(async (method, params) => {
+      if (method === "thread/read") return { thread: { id: "t", historyMode: "paginated" } };
+      const { cursor, itemsView } = params as { cursor?: string; itemsView: string };
+      if (itemsView === "summary") return { data: ["old", "new"].map(id => ({ id, items: [{ type: "userMessage", id }] })) };
+      if (cursor) throw new Error("RPC timeout: thread/turns/list");
+      return { data: [{ id: "new", items: [{ id: "c", type: "commandExecution", command: "pwd" }] }], nextCursor: "older" };
+    });
+    expect((await adapter.readThread("t")).items.map(i => i.id)).toEqual(["old", "c"]);
+    expect(rpc).toHaveBeenCalledWith("thread/turns/list", expect.objectContaining({ itemsView: "full", sortDirection: "desc" }), expect.any(Number));
   });
   it("falls back to every summary page after a stalled full page and coalesces concurrent reads", async () => {
     const process = new CodexProcess();

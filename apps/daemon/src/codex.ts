@@ -106,6 +106,7 @@ function summaryFromRaw(raw: unknown): ThreadSummary {
     status: statusFromRaw(value.status),
     updatedAt: updated ?? created,
     model: typeof value.model === "string" ? value.model : undefined,
+    historyMode: value.historyMode === "paginated" ? "paginated" : "legacy",
     rolloutPath: typeof value.path === "string" ? value.path : undefined,
     runtimeSettings: runtimeSettingsFromRaw(value.runtimeSettings ?? value),
   };
@@ -485,10 +486,11 @@ export class CodexProcess {
       const history = await this.request("thread/read", { threadId, includeTurns: true }) as { thread: Record<string, unknown> };
       return { raw: history.thread };
     }
+    const partial: Record<string, unknown>[] = [];
     if ((this.summaryUntil.get(threadId) ?? 0) <= Date.now()) {
       this.summaryUntil.delete(threadId);
       try {
-        return { raw: { ...raw, turns: await this.readHistoryPages(threadId, "full") } };
+        return { raw: { ...raw, turns: await this.readHistoryPages(threadId, "full", undefined, partial) } };
       } catch (error) {
         if (!(error instanceof Error) || error.message !== "RPC timeout: thread/turns/list") throw error;
         if (this.summaryUntil.size >= 128) {
@@ -498,7 +500,9 @@ export class CodexProcess {
         this.summaryUntil.set(threadId, Date.now() + historyFallbackCooldownMs);
       }
     }
-    return { raw: { ...raw, turns: await this.readHistoryPages(threadId, "summary") }, summaryOnly: true };
+    const summaries = await this.readHistoryPages(threadId, "summary");
+    const byId = new Map(partial.filter(t => typeof t.id === "string").map(t => [t.id, t]));
+    return { raw: { ...raw, turns: summaries.map(t => byId.get(t.id) ?? t) }, summaryOnly: true };
   }
 
   async conversationTurns(threadId: string, recentTurns?: number): Promise<unknown[]> {
@@ -510,8 +514,9 @@ export class CodexProcess {
     return recentTurns ? thread.turns.slice(-recentTurns) : thread.turns;
   }
 
-  private async readHistoryPages(threadId: string, itemsView: HistoryView, recentTurns?: number): Promise<unknown[]> {
-    const turns: unknown[] = [];
+  private async readHistoryPages(threadId: string, itemsView: HistoryView, recentTurns?: number, turns: Record<string, unknown>[] = []): Promise<Record<string, unknown>[]> {
+    // Fetch recent detail first so a slow older page doesn't discard it.
+    const descending = Boolean(recentTurns) || itemsView === "full";
     let cursor: string | null = null;
     const seen = new Set<string>();
     const deadline = performance.now() + fullHistoryBudgetMs;
@@ -520,8 +525,8 @@ export class CodexProcess {
       if (timeout !== undefined && timeout <= 0) throw new Error("RPC timeout: thread/turns/list");
       let page: HistoryPage;
       try {
-        const limit = recentTurns ? recentTurns - turns.length : itemsView === "full" ? 20 : 100;
-        page = await this.request("thread/turns/list", { threadId, cursor, limit, sortDirection: recentTurns ? "desc" : "asc", itemsView }, timeout) as HistoryPage;
+        const limit = recentTurns ? recentTurns - turns.length : itemsView === "full" ? (cursor ? 20 : 2) : 100;
+        page = await this.request("thread/turns/list", { threadId, cursor, limit, sortDirection: descending ? "desc" : "asc", itemsView }, timeout) as HistoryPage;
       } catch (error) {
         if (cursor === null && turns.length === 0 && error instanceof Error && /not materialized yet/i.test(error.message)) return [];
         throw error;
@@ -532,7 +537,7 @@ export class CodexProcess {
       if (cursor && seen.has(cursor)) throw new Error("Codex 返回了重复的历史分页游标");
       if (cursor) seen.add(cursor);
     } while (cursor);
-    return recentTurns ? turns.slice(0, recentTurns).reverse() : turns;
+    return descending ? turns.slice(0, recentTurns).reverse() : turns;
   }
 
   async startThread(input: { cwd?: string; model?: string; sandbox?: string; approvalPolicy?: string }): Promise<ThreadSnapshot> {
@@ -555,10 +560,15 @@ export class CodexProcess {
     return this.createFork(threadId, boundary);
   }
 
-  async forkFromTranscript(source: { threadId: string; path: string }, cwd: string, model?: string, readOnly = false) {
-    return this.createFork(source.threadId, {
-      path: source.path, cwd, model, approvalPolicy: "on-request", sandbox: readOnly ? "read-only" : "workspace-write",
+  async forkFromTranscript(source: { threadId: string; path: string }, cwd: string, model: string | undefined, permissions: Required<PermissionUpdate>) {
+    const snapshot = await this.createFork(source.threadId, {
+      path: source.path, cwd, model, sandbox: permissions.sandbox, approvalPolicy: permissions.approvalPolicy,
     });
+    const actual = permissionsFromRuntime(snapshot.thread.runtimeSettings);
+    if (actual.sandbox !== permissions.sandbox || actual.approvalPolicy !== permissions.approvalPolicy) {
+      throw new Error("目标账号未应用原会话权限，已取消切换。请检查目标账号的权限配置");
+    }
+    return snapshot;
   }
 
   private async createFork(threadId: string, options: Record<string, unknown>): Promise<ThreadSnapshot> {
