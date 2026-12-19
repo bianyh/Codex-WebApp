@@ -490,7 +490,15 @@ function ThreadDrawer({
   );
 }
 
-const TimelineItem = memo(function TimelineItem({ item, cwd, isLastUser = false, editable = false, editUnavailableReason, onEdit, onOpenFile, onBranch, branchDisabledReason }: { item: Item; cwd?: string; isLastUser?: boolean; editable?: boolean; editUnavailableReason?: string; onEdit?: (item: Item) => void; onOpenFile?: (entry: FsEntry) => void; onBranch?: (item: Item) => void; branchDisabledReason?: string }) {
+type TimelineItemProps = { item: Item; cwd?: string; isLastUser?: boolean; editable?: boolean; editUnavailableReason?: string; onEdit?: (item: Item) => void; onOpenFile?: (entry: FsEntry) => void; onBranch?: (item: Item) => void; branchDisabledReason?: string };
+
+const TimelineItem = memo(function TimelineItem(props: TimelineItemProps) {
+  return <ErrorBoundary resetKey={props.item} fallback={<div className="timeline-card">这条消息无法显示</div>}>
+    <TimelineItemContent {...props} />
+  </ErrorBoundary>;
+});
+
+function TimelineItemContent({ item, cwd, isLastUser = false, editable = false, editUnavailableReason, onEdit, onOpenFile, onBranch, branchDisabledReason }: TimelineItemProps) {
   const branchButton = onBranch && !item.queueId && !item.id.startsWith("local-user-") && <button type="button" className="message-branch-button" disabled={Boolean(branchDisabledReason) || !item.turnId} onClick={() => onBranch(item)} title={branchDisabledReason ?? (!item.turnId ? "请刷新对话以读取分支位置" : "从这轮对话创建新分支")} aria-label="从这里创建分支"><GitBranch size={14} /></button>;
   if (["agents", "search", "image", "review", "sleep", "compaction"].includes(item.kind)) return <StructuredItem item={item} cwd={cwd} onOpenFile={onOpenFile} />;
   if (item.kind === "user")
@@ -615,7 +623,7 @@ const TimelineItem = memo(function TimelineItem({ item, cwd, isLastUser = false,
       {item.durationMs !== undefined && <div className="tool-metadata">耗时 {(item.durationMs / 1000).toFixed(2)} 秒</div>}
     </details>
   );
-});
+}
 
 const ProcessGroup = memo(function ProcessGroup({
   items,
@@ -1409,7 +1417,9 @@ function App() {
           const threadId =
             typeof event.threadId === "string" ? event.threadId : undefined;
           const inner = event.event as TimelineEvent;
-          if (!threadId || threadId === selected) applyEventRef.current(inner);
+          if ((threadId && threadId !== selected) || typeof inner?.method !== "string") return;
+          try { applyEventRef.current(inner); }
+          catch { setError("无法显示一条会话事件，后续消息仍会继续接收"); }
         } else if (event.type === "profile_changed") {
           void refreshProfiles(event.failed === true);
         } else if (event.type === "server_unavailable") {
@@ -1504,8 +1514,7 @@ function App() {
         appendTimelineError(codexErrorText({ error: turnObject?.error }), eventTurnId);
       }
     }
-    setSnapshot((current) => {
-      if (!current) return current;
+    const update = (current: Snapshot): Snapshot => {
       const currentTurnId = current.thread.activeTurnId ?? activeTurnId ?? undefined;
       const isTerminalTurnEvent = event.method === "turn/completed" || event.method === "turn/interrupted" || event.method === "turn/interrupt";
       // Ignore a late completion for an older turn so it cannot make a newer
@@ -1699,6 +1708,17 @@ function App() {
       }
       const compaction = (event.method === "item/started" || event.method === "item/completed") && (params.item as { type?: string } | undefined)?.type === "contextCompaction" ? (event.method === "item/completed" ? "completed" : "running") : event.method === "turn/completed" && current.compaction === "running" ? (thread.status === "completed" ? "completed" : "failed") : current.compaction;
       return { ...current, thread, items, changedFiles, diff, plan, tokenUsage, compaction };
+    };
+    // React may run an updater after the WebSocket callback has returned.
+    setSnapshot((current) => {
+      if (!current) return current;
+      try { return update(current); }
+      catch {
+        const raw = params.item as { id?: unknown } | undefined;
+        const id = typeof raw?.id === "string" ? raw.id : `unreadable-${eventCreatedAt}`;
+        const fallback: Item = { id, kind: "unknown", turnId: eventTurnId, createdAt: eventCreatedAt, title: "这条消息无法显示" };
+        return { ...current, items: mergeTimelineItem(current.items, fallback) };
+      }
     });
   };
   applyEventRef.current = applyEvent;

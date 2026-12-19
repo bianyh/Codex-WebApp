@@ -60,6 +60,35 @@ function safeLink(url: unknown): string | undefined {
   try { const parsed = new URL(url); return ["http:", "https:"].includes(parsed.protocol) && !parsed.username && !parsed.password ? parsed.href : undefined; } catch { return undefined; }
 }
 
+const imagePrefixes = ["png", "jpeg", "webp", "gif"].map((type) => `data:image/${type};base64,`);
+
+// A saved local image is already served by the authenticated file endpoint.
+// Avoid keeping a second multi-MiB copy in snapshots and WebSocket messages.
+export function inlineImageResult(value: Record<string, unknown>): string | undefined {
+  const path = str(value.savedPath ?? value.path);
+  if (path?.startsWith("/") && !path.startsWith("//") && !path.includes("\0")) return undefined;
+  const result = str(value.result);
+  return result && result.length < 16 * 1024 * 1024 ? result : undefined;
+}
+
+function inlineImageData(result: string | undefined): string | undefined {
+  if (!result) return undefined;
+  const prefix = imagePrefixes.find((candidate) => result.startsWith(candidate));
+  const start = prefix?.length ?? 0;
+  const length = result.length - start;
+  if (length < (prefix ? 2 : 80) || length % 4 === 1) return undefined;
+  const padding = result.endsWith("==") ? 2 : result.endsWith("=") ? 1 : 0;
+  if (padding && length % 4 !== 0) return undefined;
+  // Repeated regexp groups can exhaust V8's stack on large image results.
+  // Scan once with constant stack space, without copying or decoding the data.
+  for (let i = start; i < result.length - padding; i++) {
+    const c = result.charCodeAt(i);
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 43 || c === 47) continue;
+    return undefined;
+  }
+  return prefix ? result : `data:image/png;base64,${result}`;
+}
+
 /** Only presentation fields cross the browser boundary; never forward raw arguments/config. */
 export function structuredItem(raw: unknown): Partial<TimelineItem> | null {
   const value = record(raw);
@@ -78,10 +107,7 @@ export function structuredItem(raw: unknown): Partial<TimelineItem> | null {
     }) };
   }
   if (value.type === "imageView" || value.type === "imageGeneration") {
-    const result = str(value.result);
-    // Limit inline payload and accept only raster formats, never SVG/HTML or remote URLs.
-    const imageData = result && result.length < 16 * 1024 * 1024 && /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(result) ? result
-      : result && result.length < 16 * 1024 * 1024 && /^[A-Za-z0-9+/=]{80,}$/.test(result) ? `data:image/png;base64,${result}` : undefined;
+    const imageData = inlineImageData(inlineImageResult(value));
     return { kind: "image", title: value.type === "imageView" ? "查看图片" : "生成图片", path: str(value.savedPath ?? value.path), imageData,
       status: str(value.status), text: str(value.revisedPrompt) ?? str(record(value.failure).message) };
   }

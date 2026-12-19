@@ -5,6 +5,22 @@ import { CodexProcess, itemFromRaw } from "./codex.js";
 import { vi } from "vitest";
 
 describe("runtime presentation", () => {
+  it("scans multi-megabyte raw and prefixed images without exhausting the stack", () => {
+    const data = "Aa0+/BCD".repeat(1_250_000);
+    const image = (result: string) => structuredItem({ type: "imageGeneration", result })?.imageData;
+    expect(image(data)).toBe("data:image/png;base64," + data);
+    const jpeg = "data:image/jpeg;base64," + data + "AA==";
+    expect(image(jpeg)).toBe(jpeg);
+    expect(image(data + "AAA!")).toBeUndefined();
+    expect(image("A".repeat(16 * 1024 * 1024))).toBeUndefined();
+    expect(image("A".repeat(79))).toBeUndefined();
+    expect(image("A".repeat(80))).toBe("data:image/png;base64," + "A".repeat(80));
+    for (const payload of ["", "AAAA=", "=AAA", "AAA\n", "AAA_", "A===", "AA=A", "AA$A"]) {
+      expect(image("data:image/gif;base64," + payload)).toBeUndefined();
+    }
+    expect(image("data:image/webp;base64,AAE=")).toBe("data:image/webp;base64,AAE=");
+    expect(image("data:image/svg+xml;base64," + data)).toBeUndefined();
+  });
   it("reads millisecond lifecycle timestamps and falls back for older or invalid values", () => {
     expect(itemStartedAtFromRaw({ startedAtMs: 1000 })).toBe("1970-01-01T00:00:01.000Z");
     expect(itemStartedAtFromRaw({ startedAtMs: null, createdAt: 1_704_164_645 })).toBe("2024-01-02T03:04:05.000Z");

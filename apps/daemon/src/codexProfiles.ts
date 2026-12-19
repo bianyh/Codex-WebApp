@@ -3,7 +3,7 @@ import path from "node:path";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { z } from "zod";
 import { config } from "./config.js";
-import { CodexProcess, summaryFromRaw } from "./codex.js";
+import { CodexProcess, notifyListeners, summaryFromRaw } from "./codex.js";
 import type { CodexProfile, DeviceLogin, ProfileStatus, ThreadSnapshot, ThreadSummary, ConsoleEvent } from "./types.js";
 import type { ThreadForkInput } from "./threadFork.js";
 import { withConversationTranscript, type ContinuationInput } from "./profileContinuation.js";
@@ -115,7 +115,7 @@ export class CodexProfiles {
         if (known && known !== profile) return;
         this.owners.set(threadId, profile);
       }
-      for (const listener of this.listeners) listener({ ...event, profile });
+      notifyListeners(this.listeners, { ...event, profile });
     });
   }
 

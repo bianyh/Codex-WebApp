@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import type { AdapterCapabilities, ConsoleEvent, Goal, ModelOption, PendingRequest, ThreadSnapshot, ThreadSummary, TimelineItem, ThreadStatus, TurnInput } from "./types.js";
 import { config } from "./config.js";
 import { goalFromRaw, goalUpdateSchema, type GoalUpdate } from "./goal.js";
-import { hiddenAgentMessageNotice, itemStartedAtFromRaw, mapTokenUsage, runtimeSettingsFromRaw, structuredItem, timestampToIso } from "./runtimeMapping.js";
+import { hiddenAgentMessageNotice, inlineImageResult, itemStartedAtFromRaw, mapTokenUsage, runtimeSettingsFromRaw, structuredItem, timestampToIso } from "./runtimeMapping.js";
 import { executionParams, permissionUpdateSchema } from "./executionSettings.js";
 import { permissionsFromRuntime, type PermissionUpdate } from "./permissions.js";
 import type { ExecutionSettings, RuntimeSettings } from "./types.js";
@@ -14,7 +14,19 @@ type RpcResponse = { id?: string | number; result?: unknown; error?: { code?: nu
 type RpcNotification = { method: string; id?: string | number; params?: Record<string, unknown> };
 type RpcMessage = RpcResponse | RpcNotification;
 
-type Listener = (event: ConsoleEvent) => void;
+type Listener = (event: ConsoleEvent) => unknown;
+
+// Keep delivery synchronous and ordered, but never let a UI consumer unwind
+// the stdio reader or reject an unrelated RPC. Don't log the payload or error.
+export function notifyListeners(listeners: Iterable<Listener>, event: ConsoleEvent): void {
+  const failed = () => console.warn("[codex] Event listener failed", event.eventId);
+  for (const listener of listeners) {
+    try {
+      const result = listener(event);
+      if (result instanceof Promise) void result.catch(failed);
+    } catch { failed(); }
+  }
+}
 type RequestWaiter = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 type HistoryView = "full" | "summary";
 type HistoryPage = { data?: Record<string, unknown>[]; nextCursor?: string | null };
@@ -113,6 +125,10 @@ function summaryFromRaw(raw: unknown): ThreadSummary {
 }
 
 function publicItem(raw: unknown): unknown {
+  if (raw && typeof raw === "object" && "type" in raw && (raw.type === "imageGeneration" || raw.type === "imageView")) {
+    const value = raw as Record<string, unknown>;
+    return { ...value, result: inlineImageResult(value) };
+  }
   const notice = hiddenAgentMessageNotice(raw);
   if (!notice) return raw;
   const { id, phase, startedAtMs, completedAtMs } = raw as Record<string, unknown>;
@@ -120,6 +136,16 @@ function publicItem(raw: unknown): unknown {
 }
 
 function itemFromRaw(raw: unknown, fallbackCreatedAt?: string): TimelineItem {
+  try {
+    return mapTimelineItem(raw, fallbackCreatedAt);
+  } catch {
+    console.warn("[codex] Skipped an unreadable timeline item");
+    const id = raw && typeof raw === "object" && "id" in raw && typeof raw.id === "string" ? raw.id : randomUUID();
+    return { id, kind: "unknown", createdAt: fallbackCreatedAt, title: "这条消息无法显示" };
+  }
+}
+
+function mapTimelineItem(raw: unknown, fallbackCreatedAt?: string): TimelineItem {
   const value = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const type = String(value.type ?? "unknown");
   const id = String(value.id ?? randomUUID());
@@ -193,7 +219,6 @@ export class CodexProcess {
   private nextId = 1;
   private waiters = new Map<string | number, RequestWaiter>();
   private listeners = new Set<Listener>();
-  private lineBuffer = "";
   private starting: Promise<void> | null = null;
   private stopping = false;
   private loadedThreads = new Set<string>();
@@ -678,9 +703,16 @@ export class CodexProcess {
   }
 
   private handleLine(line: string): void {
-    this.lineBuffer = line;
-    let message: RpcMessage;
-    try { message = JSON.parse(line) as RpcMessage; } catch { return; }
+    try {
+      const message = JSON.parse(line);
+      if (!message || typeof message !== "object" || Array.isArray(message)) return;
+      this.handleMessage(message as RpcMessage);
+    } catch {
+      console.warn("[codex] Skipped an invalid app-server message");
+    }
+  }
+
+  private handleMessage(message: RpcMessage): void {
     if ("id" in message && message.id !== undefined && ("result" in message || "error" in message)) {
       const waiter = this.waiters.get(message.id);
       if (!waiter) return;
@@ -762,7 +794,7 @@ export class CodexProcess {
     const threadValue = params.thread;
     const threadId = typeof params.threadId === "string" ? params.threadId : threadValue && typeof threadValue === "object" && typeof (threadValue as Record<string, unknown>).id === "string" ? String((threadValue as Record<string, unknown>).id) : undefined;
     const event: ConsoleEvent = { eventId: randomUUID(), threadId, sourceMethod: raw.sourceMethod, receivedAt: new Date().toISOString(), event: params };
-    for (const listener of this.listeners) listener(event);
+    notifyListeners(this.listeners, event);
   }
 
   private rejectAll(error: Error): void { for (const waiter of this.waiters.values()) { clearTimeout(waiter.timer); waiter.reject(error); } this.waiters.clear(); }

@@ -10,6 +10,35 @@ import {
 } from "./threadActivity.js";
 
 describe("Codex protocol mapping", () => {
+  it("keeps surrounding history and the turn status when an item cannot be mapped", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const snapshot = snapshotFromRaw({ id: "t", turns: [{ id: "turn", status: "completed", items: [
+        { id: "u", type: "userMessage", content: "hello" },
+        { id: "broken", type: { toString: null }, text: "private" },
+        { id: "a", type: "agentMessage", text: "done" },
+      ] }] });
+      expect(snapshot.items).toMatchObject([
+        { id: "u", text: "hello" }, { id: "broken", kind: "unknown", turnId: "turn" },
+        { id: "a", text: "done", status: "final_answer" },
+      ]);
+      expect(JSON.stringify([snapshot, warn.mock.calls])).not.toContain("private");
+    } finally { warn.mockRestore(); }
+  });
+
+  it("does not retain redundant image bytes in snapshots or live notifications", () => {
+    const item = { id: "i", type: "imageGeneration", savedPath: "/tmp/file.png", result: "a".repeat(80) };
+    expect(itemFromRaw(item)).toMatchObject({ path: item.savedPath, imageData: undefined });
+    const adapter = new CodexProcess();
+    const receive = vi.fn();
+    adapter.onEvent(receive);
+    adapter["handleLine"](JSON.stringify({ method: "item/completed", params: { item } }));
+    adapter["handleLine"](JSON.stringify({ method: "turn/completed", params: { turn: { items: [item] } } }));
+    expect(receive).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(receive.mock.calls)).not.toContain(item.result);
+    expect(receive.mock.calls[0]?.[0].event.item.savedPath).toBe(item.savedPath);
+  });
+
   it("uses the model name, not its provider label", () => {
     expect(summaryFromRaw({ id: "t", model: "new-model", modelProvider: "openai" }).model).toBe("new-model");
     expect(summaryFromRaw({ id: "t", modelProvider: "openai" }).model).toBeUndefined();

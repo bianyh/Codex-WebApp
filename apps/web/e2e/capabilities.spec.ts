@@ -334,3 +334,19 @@ test("wallpaper rejects portrait on desktop, covers without stretching, persists
   await expect(page.locator(".wallpaper-layer")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test("a broken event or image renderer cannot hide subsequent replies", async ({ page }) => {
+  const { emit, errors } = await open(page);
+  const item = (item: unknown) => emit({ type: "thread_event", threadId: thread.id, event: { method: "item/completed", params: { item } } });
+  item({ id: "malformed", type: { toString: null } });
+  // A lone surrogate makes encodeURIComponent fail during image rendering.
+  item({ id: "image", type: "imageGeneration", savedPath: "/tmp/\ud800.png" });
+  await page.getByRole("button", { name: /展开执行过程/ }).click();
+  await expect(page.getByText("这条消息无法显示", { exact: true })).toHaveCount(2);
+  item({ id: "image", type: "imageGeneration", savedPath: "/tmp/restored.png" });
+  await expect(page.locator(".tool-image")).toHaveAttribute("src", /restored\.png/);
+  item({ id: "final", type: "agentMessage", phase: "final_answer", text: "Subsequent reply" });
+  await expect(page.getByText("Subsequent reply", { exact: true })).toBeVisible();
+  await expect(page.locator(".user-message")).toContainText("Initial prompt");
+  expect(errors).toEqual([]);
+});

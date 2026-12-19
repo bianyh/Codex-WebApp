@@ -7,7 +7,8 @@ import Fastify from "fastify";
 import cookie from "@fastify/cookie";
 import websocket from "@fastify/websocket";
 import fastifyStatic from "@fastify/static";
-import { WebSocket } from "ws";
+import type { WebSocket } from "ws";
+import { sendToSockets } from "./socketDelivery.js";
 import { z } from "zod";
 import { allowedOrigin, config } from "./config.js";
 import { loadState, getCustomModels, getState, persistState, setCustomModels } from "./state.js";
@@ -40,7 +41,6 @@ const officialQuota = new QuotaCache(async () => {
   return codex.official.request("account/rateLimits/read", {}, 30000);
 });
 const sockets = new Set<WebSocket>();
-const eventBuffer: ConsoleEvent[] = [];
 const snapshots = new Map<string, ThreadSnapshot>();
 const knownThreads = new Map<string, ThreadSummary>();
 const lastActivities = new Map<string, ThreadActivity>();
@@ -112,15 +112,8 @@ async function readGoalState(threadId: string): Promise<GoalState> {
   return state;
 }
 
-function sendSocket(socket: WebSocket, payload: unknown): void {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload));
-}
-
-function broadcast(payload: unknown, threadId?: string): void {
-  for (const socket of sockets) {
-    if (threadId && subscriptions.get(socket) !== threadId) continue;
-    sendSocket(socket, payload);
-  }
+function broadcast(payload: object, threadId?: string): void {
+  sendToSockets(sockets, payload, (socket) => !threadId || subscriptions.get(socket) === threadId);
 }
 
 const uploadRoot = path.join(config.dataDir, "uploads");
@@ -306,8 +299,6 @@ async function drainQueuedTurnsLocked(threadId: string): Promise<void> {
 }
 
 function pushEvent(event: ConsoleEvent): void {
-  eventBuffer.push(event);
-  while (eventBuffer.length > 2000) eventBuffer.shift();
   const isRequest = event.event.requestId !== undefined && (
     event.sourceMethod === "item/commandExecution/requestApproval" ||
     event.sourceMethod === "item/fileChange/requestApproval" ||
@@ -318,16 +309,12 @@ function pushEvent(event: ConsoleEvent): void {
   );
   if (isRequest && !event.threadId) return;
   const payload = isRequest
-    ? JSON.stringify({ type: "server_request", eventId: event.eventId, threadId: event.threadId, request: codex.forThread(event.threadId!).getPendingRequests(event.threadId!).find((request) => request.id === event.event.requestId) })
-    : JSON.stringify({ type: "thread_event", eventId: event.eventId, threadId: event.threadId, event: { method: event.sourceMethod, params: event.event, receivedAt: event.receivedAt } });
-  for (const socket of sockets) {
-    // A mobile client subscribes to one thread. Sending every other thread's
-    // delta can saturate a slow connection while another session is active.
+    ? { type: "server_request", eventId: event.eventId, threadId: event.threadId, request: codex.forThread(event.threadId!).getPendingRequests(event.threadId!).find((request) => request.id === event.event.requestId) }
+    : { type: "thread_event", eventId: event.eventId, threadId: event.threadId, event: { method: event.sourceMethod, params: event.event, receivedAt: event.receivedAt } };
+  sendToSockets(sockets, payload, (socket) => {
     const subscribed = subscriptions.get(socket);
-    if (event.threadId && subscribed !== event.threadId) continue;
-    if (!event.threadId && (!subscribed || snapshots.get(subscribed)?.thread.profile !== event.profile)) continue;
-    if (socket.readyState === WebSocket.OPEN) socket.send(payload);
-  }
+    return event.threadId ? subscribed === event.threadId : Boolean(subscribed && snapshots.get(subscribed)?.thread.profile === event.profile);
+  });
 }
 
 function updateSnapshot(event: ConsoleEvent): void {
@@ -448,6 +435,8 @@ function updateSnapshot(event: ConsoleEvent): void {
   }
 }
 
+// Snapshot mapping and live delivery fail independently.
+codex.onEvent(updateSnapshot);
 codex.onEvent((event) => {
   if (event.sourceMethod === "profile/changed") {
     officialQuota.clear();
@@ -455,7 +444,6 @@ codex.onEvent((event) => {
     broadcast({ type: "profile_changed", failed: event.event.failed === true });
     return;
   }
-  updateSnapshot(event);
   pushEvent(event);
 });
 
@@ -495,7 +483,9 @@ async function refreshThreadActivities(): Promise<void> {
 
 function scheduleThreadActivityRefresh(): void {
   if (refreshingActivities) return;
-  refreshingActivities = refreshThreadActivities().finally(() => {
+  refreshingActivities = refreshThreadActivities().catch(() => {
+    daemon.log.warn("刷新线程状态失败，将在下次轮询重试");
+  }).finally(() => {
     refreshingActivities = null;
   });
 }
@@ -1157,15 +1147,18 @@ async function buildServer(): Promise<void> {
   });
 
   daemon.get("/ws", { websocket: true }, (socket: WebSocket, request) => {
+    socket.on("error", () => daemon.log.warn("WebSocket 连接发生错误"));
     void (async () => {
       if (!allowedOrigin(request.headers.origin)) { socket.close(4403, "Invalid origin"); return; }
       if (!(await authenticated(request))) { socket.close(4401, "Unauthenticated"); return; }
       sockets.add(socket);
-      socket.send(JSON.stringify({ type: "server_ready", codexVersion: codex.version, capabilities: codex.capabilities }));
+      sendToSockets([socket], { type: "server_ready", codexVersion: codex.version, capabilities: codex.capabilities });
       socket.on("message", async (raw) => {
         let action: Record<string, unknown> = {};
         try {
-          action = JSON.parse(String(raw)) as Record<string, unknown>;
+          const parsed = JSON.parse(String(raw));
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("无效的请求格式");
+          action = parsed as Record<string, unknown>;
           if (action.type === "subscribe_thread" && typeof action.threadId === "string") {
             subscriptions.set(socket, action.threadId);
             let snapshot = snapshots.get(action.threadId);
@@ -1175,13 +1168,13 @@ async function buildServer(): Promise<void> {
               knownThreads.set(snapshot.thread.id, snapshot.thread);
               snapshots.set(action.threadId, snapshot);
             }
-            socket.send(JSON.stringify({ type: "thread_snapshot", eventId: randomUUID(), snapshot: publicSnapshot(snapshot) }));
+            sendToSockets([socket], { type: "thread_snapshot", eventId: randomUUID(), snapshot: publicSnapshot(snapshot) });
             const queue = queuedTurns.get(action.threadId) ?? [];
-            socket.send(JSON.stringify({
+            sendToSockets([socket], {
               type: "turn_queue_state",
               threadId: action.threadId,
               queue,
-            }));
+            });
             return;
           }
           if (typeof action.threadId === "string" && ["start_turn", "steer_turn", "queue_turn"].includes(String(action.type))) {
@@ -1289,18 +1282,18 @@ async function buildServer(): Promise<void> {
             await codex.respond(subscribed, action.requestId, action.response ?? {});
             return;
           }
-          socket.send(JSON.stringify({ type: "error", error: { code: "invalid_action", message: "不支持的操作", retryable: false } }));
+          sendToSockets([socket], { type: "error", error: { code: "invalid_action", message: "不支持的操作", retryable: false } });
           } catch (error) {
-            socket.send(JSON.stringify({
+            sendToSockets([socket], {
               type: "error",
               threadId: typeof action.threadId === "string" ? action.threadId : undefined,
               turnId: typeof action.turnId === "string" ? action.turnId : undefined,
               error: { code: "action_failed", message: error instanceof Error ? error.message : "操作失败", retryable: true },
-            }));
+            });
           }
       });
       socket.on("close", () => { sockets.delete(socket); subscriptions.delete(socket); });
-    })();
+    })().catch(() => { daemon.log.warn("WebSocket 初始化失败"); socket.terminate(); });
   });
 
   const webRoot = path.resolve(process.cwd(), "dist/web");

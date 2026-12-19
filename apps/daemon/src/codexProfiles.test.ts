@@ -15,6 +15,39 @@ function setup() {
 }
 
 describe("CodexProfiles", () => {
+  it("keeps both turns, approvals and later notifications alive across broken consumers", async () => {
+    const { profiles, official } = setup();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      profiles.onEvent(() => { throw new RangeError("private"); });
+      profiles.onEvent(async () => { throw new Error("private"); });
+      official.onEvent(() => { throw new Error("private"); });
+      const delivered: string[] = [];
+      profiles.onEvent((event) => delivered.push(event.sourceMethod));
+      const other = vi.fn();
+      official.onEvent(other);
+      const emit = (method: string, threadId: string, id?: number) =>
+        official["handleLine"](JSON.stringify({ method, id, params: { threadId, turnId: threadId + "-turn" } }));
+      emit("turn/started", "a");
+      emit("turn/started", "b");
+      for (const line of ["{", "null", "true", "[]"]) official["handleLine"](line);
+      emit("item/completed", "a");
+      expect(official.activeThreadIds).toEqual(["a", "b"]);
+      emit("item/commandExecution/requestApproval", "b", 42);
+      emit("turn/completed", "a");
+      expect(official.activeThreadIds).toEqual(["b"]);
+      expect(official.getPendingRequests("b")[0]?.id).toBe(42);
+      emit("turn/completed", "b");
+      expect(official.activeThreadIds).toEqual([]);
+      expect(official.pendingCount).toBe(0);
+      await Promise.resolve();
+      expect(delivered).toEqual(["turn/started", "turn/started", "item/completed", "item/commandExecution/requestApproval", "turn/completed", "turn/completed"]);
+      expect(other).toHaveBeenCalledTimes(delivered.length);
+      expect(warn).toHaveBeenCalled();
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("private");
+    } finally { warn.mockRestore(); }
+  });
+
   it("merges pages, skips exhausted profiles and routes actions to the owner", async () => {
     const { profiles, apiRpc, officialRpc } = setup();
     apiRpc.mockResolvedValueOnce({ data: [{ id: "api", updatedAt: 1 }], nextCursor: "more" })
