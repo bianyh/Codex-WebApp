@@ -6,9 +6,16 @@ An open-source, self-hosted web console for controlling Codex from a phone or de
 
 > This project is unofficial and is not affiliated with or endorsed by OpenAI.
 
+## Anime wallpapers & minimalist themes
+
+By default, Codex WebApp picks a random anime wallpaper each time you open or reload the app. In **Settings → Appearance** (设置 → 外观), pair it with light or dark mode, adjust opacity and blur, or click **换一张** to try another image. Your browser remembers these preferences.
+
+Wallpapers fill the screen without stretching. When you resize a window or rotate your phone, the current image stays visible until a suitable replacement loads. If the first image fails to load, you can keep working with a plain background.
+
+**Privacy** — Your browser fetches images directly from LoliAPI and Dmoe. Select **Minimalist** (极简) to disable wallpaper requests.
+
 <img width="2552" height="1340" alt="image" src="https://github.com/user-attachments/assets/4257dc7e-883f-4cac-8bb6-dcad3cefdc60" />
 <img width="2547" height="1337" alt="image" src="https://github.com/user-attachments/assets/5802f8a8-3d63-43a8-8213-c255b7168460" />
-
 
 ## What It Does
 
@@ -47,7 +54,8 @@ official codex app-server -> local projects and tools
 - Per-thread model selection, image/file/audio attachments, and desktop clipboard paste for images and files.
 - Authenticated server-filesystem browsing, uploads, line-numbered text, media, PDF page links, local Word and PowerPoint previews, and copy-absolute-path actions.
 - Independently collapsible desktop sidebars and an authenticated shell-command window with a selectable server directory.
-- Light/dark themes and installable PWA support.
+- Random anime wallpapers with adjustable opacity and blur, plus minimalist light and dark themes.
+- Installable PWA support.
 
 ## Configure With Codex
 
