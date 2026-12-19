@@ -14,6 +14,10 @@ Wallpapers fill the screen without stretching. When you resize a window or rotat
 
 **Privacy** — Your browser fetches images directly from LoliAPI and Dmoe. Select **Minimalist** (极简) to disable wallpaper requests.
 
+![Codex WebApp in dark mode with an anime wallpaper and translucent chat panels](docs/images/anime-wallpaper.jpg)
+
+*Desktop preview with a sample conversation. Wallpaper via LoliAPI.*
+
 <img width="2552" height="1340" alt="image" src="https://github.com/user-attachments/assets/4257dc7e-883f-4cac-8bb6-dcad3cefdc60" />
 <img width="2547" height="1337" alt="image" src="https://github.com/user-attachments/assets/5802f8a8-3d63-43a8-8213-c255b7168460" />
 

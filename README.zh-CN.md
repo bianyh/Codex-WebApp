@@ -14,6 +14,10 @@
 
 **隐私提示**：浏览器会直接向 LoliAPI 和樱花（Dmoe）请求图片。选择 **极简** 即可关闭壁纸请求。
 
+![Codex WebApp 深色主题下的二次元壁纸与半透明对话面板](docs/images/anime-wallpaper.jpg)
+
+*桌面端预览，使用演示对话。壁纸由 LoliAPI 提供。*
+
 <img width="2552" height="1340" alt="image" src="https://github.com/user-attachments/assets/f2338052-777d-4c06-8cbb-3f2facec86b8" />
 <img width="2547" height="1337" alt="image" src="https://github.com/user-attachments/assets/c883a2ae-3772-4401-97b7-086e381d8b80" />
 
