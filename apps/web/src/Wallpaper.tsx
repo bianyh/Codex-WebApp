@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Image as Picture, Shuffle } from "lucide-react";
 
 const key = "codex-console-skin";
-const defaults = { enabled: false, opacity: 34, blur: 0 };
+const defaults = { enabled: true, opacity: 34, blur: 0 };
 function preferences() {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? "{}");
     return {
-      enabled: saved.enabled === true,
+      enabled: saved.enabled !== false,
       opacity: Number.isInteger(saved.opacity) ? Math.max(0, Math.min(100, saved.opacity)) : defaults.opacity,
       blur: Number.isInteger(saved.blur) ? Math.max(0, Math.min(20, saved.blur)) : defaults.blur,
     };

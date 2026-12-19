@@ -239,6 +239,11 @@ export class CodexProfiles {
     return value;
   }
 
+  async readPreview(id: string) {
+    const server = await this.resolve(id);
+    return this.snapshot(await server.readPreview(id), this.profileForThread(id));
+  }
+
   async readThread(id: string) {
     const server = await this.resolve(id);
     return this.snapshot(await server.readThread(id), this.profileForThread(id));

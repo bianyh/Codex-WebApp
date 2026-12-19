@@ -654,7 +654,42 @@ const ProcessGroup = memo(function ProcessGroup({
   );
 });
 
+function DeferredProcess({ threadId, turnId, cwd, onOpenFile }: {
+  threadId: string; turnId: string; cwd?: string; onOpenFile?: (entry: FsEntry) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<Item[]>([]);
+  const [cursor, setCursor] = useState<string | null>();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  async function load() {
+    if (busy || cursor === null) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const path = "/api/threads/" + encodeURIComponent(threadId) + "/process/" + encodeURIComponent(turnId);
+      const page = await api<{ items: Item[]; nextCursor: string | null }>(path + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
+      if (!Array.isArray(page.items)) throw new Error();
+      setItems(old => [...old, ...page.items]);
+      setCursor(page.nextCursor);
+    } catch { setFailed(true); } finally { setBusy(false); }
+  }
+  return <section className="process-group">
+    <button type="button" className="process-group-toggle" aria-expanded={open} onClick={() => {
+      if (!open && cursor === undefined) void load();
+      setOpen(!open);
+    }}><Activity size={15}/>{open ? "收起执行过程" : "展开执行过程"}<ChevronsDownUp className="process-group-icon" size={15}/></button>
+    {open && <div className="process-group-items">
+      {items.map(item => <TimelineItem key={item.id} item={item} cwd={cwd} onOpenFile={onOpenFile}/>)}
+      {busy ? <p>正在读取执行明细…</p> : failed ? <button className="secondary-button" onClick={load}>读取失败，重试</button>
+        : cursor ? <button className="secondary-button" onClick={load}>加载更多执行明细</button>
+        : !items.length && <p>本轮没有可展示的执行明细</p>}
+    </div>}
+  </section>;
+}
+
 function TimelineSegments({
+  threadId,
   items,
   cwd,
   isRunning,
@@ -668,6 +703,7 @@ function TimelineSegments({
   onBranch,
   branchDisabledReason,
 }: {
+  threadId: string;
   items: Item[];
   cwd?: string;
   isRunning: boolean;
@@ -688,7 +724,7 @@ function TimelineSegments({
         if (segment.kind === "process") {
           return <ProcessGroup key={`process-${index}`} items={segment.items} cwd={cwd} open={processExpanded} onToggle={onToggleProcess} onOpenFile={onOpenFile} />;
         }
-        return segment.items.map((item) => (
+        return segment.items.flatMap((item) => [
           <TimelineItem
             key={item.id}
             item={item}
@@ -700,8 +736,9 @@ function TimelineSegments({
             onOpenFile={onOpenFile}
             onBranch={onBranch}
             branchDisabledReason={branchDisabledReason}
-          />
-        ));
+          />,
+          item.deferredProcess && item.turnId && <DeferredProcess key={threadId + ":" + item.turnId} threadId={threadId} turnId={item.turnId} cwd={cwd} onOpenFile={onOpenFile} />
+        ]);
       })}
     </>
   );
@@ -2092,6 +2129,7 @@ function App() {
                 </button>
               )}
               <TimelineSegments
+                threadId={snapshot.thread.id}
                 items={visibleTimelineItems}
                 cwd={snapshot.thread.cwd}
                 isRunning={turnIsActive}

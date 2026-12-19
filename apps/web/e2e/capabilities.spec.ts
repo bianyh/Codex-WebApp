@@ -300,10 +300,9 @@ test("wallpaper rejects portrait on desktop, covers without stretching, persists
     await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" ' + dims + '><rect width="100%" height="100%" fill="blue"/></svg>' });
   });
   const { errors } = await open(page);
-  expect(calls).toBe(0);
   await page.getByRole("button", {name:"打开设置"}).click();
   await page.getByRole("button", {name:"浅色", exact:true}).click();
-  await page.getByRole("button", {name:"二次元"}).click();
+  await expect(page.getByRole("button", {name:"二次元"})).toHaveAttribute("aria-pressed","true");
   const img = page.locator(".wallpaper-layer img");
   await expect(img).toBeVisible();
   await expect(img).toHaveCSS("object-fit", "cover");

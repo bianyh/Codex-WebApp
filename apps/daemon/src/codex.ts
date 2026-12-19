@@ -440,10 +440,46 @@ export class CodexProcess {
     return models;
   }
 
-  async readThread(threadId: string): Promise<ThreadSnapshot> {
+  async readPreview(threadId: string): Promise<ThreadSnapshot> {
+    const raw = await this.readThreadMetadata(threadId);
+    if (raw.historyMode !== "paginated") return this.readThread(threadId, raw);
+    const turns = await this.readHistoryPages(threadId, "summary");
+    const latest = turns.at(-1);
+    if (latest?.status === "inProgress") {
+      try {
+        const page = await this.request("thread/turns/list", { threadId, itemsView: "full", limit: 1, sortDirection: "desc" }, 500) as HistoryPage;
+        const current = page.data?.[0];
+        if (current && current.id === latest.id) turns[turns.length - 1] = current;
+      } catch { /* Still allow manual expansion if the active turn is too large. */ }
+    }
+    const deferred = new Set(turns.filter(t => t.itemsView !== "full").map(t => t.id));
+    const snapshot = snapshotFromRaw({ ...raw, turns });
+    for (const item of snapshot.items) {
+      if (item.kind === "user" && item.turnId && deferred.delete(item.turnId)) item.deferredProcess = true;
+    }
+    snapshot.thread.runtimeSettings = { ...snapshot.thread.runtimeSettings, ...this.settings.get(threadId) };
+    snapshot.pendingRequests = this.getPendingRequests(threadId);
+    return snapshot;
+  }
+
+  async processPage(threadId: string, turnId: string, cursor?: string) {
+    const page = await this.request("thread/items/list", {
+      threadId, turnId, limit: 60, sortDirection: "asc", cursor: cursor ?? null,
+    }, 12000) as HistoryPage;
+    const items: TimelineItem[] = [];
+    for (const entry of page.data ?? []) {
+      if (entry.turnId !== turnId || !entry.item) continue;
+      const item = itemFromRaw(entry.item, timestampToIso(entry.startedAtMs));
+      if (item.kind === "user" || (item.kind === "agent" && item.status !== "commentary")) continue;
+      items.push({ ...item, turnId });
+    }
+    return { items, nextCursor: page.nextCursor ?? null };
+  }
+
+  async readThread(threadId: string, metadata?: Record<string, unknown>): Promise<ThreadSnapshot> {
     let reading = this.historyReads.get(threadId);
     if (!reading) {
-      reading = this.readRawThread(threadId).finally(() => this.historyReads.delete(threadId));
+      reading = this.readRawThread(threadId, metadata).finally(() => this.historyReads.delete(threadId));
       this.historyReads.set(threadId, reading);
     }
     const { raw, summaryOnly } = await reading;
@@ -480,8 +516,8 @@ export class CodexProcess {
     return raw;
   }
 
-  private async readRawThread(threadId: string): Promise<{ raw: Record<string, unknown>; summaryOnly?: true }> {
-    const raw = await this.readThreadMetadata(threadId);
+  private async readRawThread(threadId: string, metadata?: Record<string, unknown>): Promise<{ raw: Record<string, unknown>; summaryOnly?: true }> {
+    const raw = metadata ?? await this.readThreadMetadata(threadId);
     if (raw.historyMode !== "paginated") {
       const history = await this.request("thread/read", { threadId, includeTurns: true }) as { thread: Record<string, unknown> };
       return { raw: history.thread };

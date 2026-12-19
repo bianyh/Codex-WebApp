@@ -11,10 +11,10 @@ function processItem(item: TimelineItem) {
 export function retainProcessItems(snapshot: ThreadSnapshot, previous?: ThreadSnapshot) {
   if (!previous || snapshot.thread.id !== previous.thread.id) return;
   const groups = new Map<string, TimelineItem[]>();
-  const present = new Set(snapshot.items.map(item => item.turnId + ":" + item.kind));
+  const present = new Set(snapshot.items.map(item => item.turnId + ":" + item.id));
   for (const item of previous.items) {
     if (!item.turnId || !processItem(item) || item.kind === "agent" || item.kind === "reasoning" ||
-      item.id.startsWith("rollout-tool-") || present.has(item.turnId + ":" + item.kind)) continue;
+      item.id.startsWith("rollout-tool-") || present.has(item.turnId + ":" + item.id)) continue;
     if (!groups.has(item.turnId)) groups.set(item.turnId, []);
     groups.get(item.turnId)!.push(item);
   }
@@ -54,21 +54,30 @@ export async function restoreToolHistory(snapshot: ThreadSnapshot) {
     const { bytesRead } = await file.read(buffer, 0, size, stat.size - size);
     const groups = new Map<string, TimelineItem[]>();
     let turnId: string | undefined;
-    const seen = new Set<string>();
+    const seen = new Map<string, TimelineItem>();
     for (const line of buffer.toString("utf8", 0, bytesRead).split("\n")) {
-      if (!line.includes('"task_started"') && !line.includes('"custom_tool_call"') && !line.includes('"function_call"')) continue;
+      if (!line.includes('"task_started"') && !line.includes('tool_call') && !line.includes('function_call')) continue;
       let row;
       try { row = JSON.parse(line); } catch { continue; }
       const call = row?.payload;
       if (row?.type === "event_msg" && call?.type === "task_started") {
         turnId = typeof call.turn_id === "string" && missing.has(call.turn_id) ? call.turn_id : undefined;
+      } else if (turnId && row?.type === "response_item" && (call?.type === "custom_tool_call_output" || call?.type === "function_call_output")) {
+        const item = seen.get(call.call_id);
+        if (!item || item.turnId !== turnId) continue;
+        item.status = "已返回";
+        const start = Date.parse(item.createdAt ?? ""), end = Date.parse(row.timestamp);
+        if (end >= start) item.durationMs = end - start;
+        item.text = "工具已返回结果 · " + (item.createdAt ? new Date(start).toLocaleString("zh-CN") : "时间未知");
       } else if (turnId && row?.type === "response_item" && (call?.type === "custom_tool_call" || call?.type === "function_call") &&
         typeof call.name === "string" && typeof call.call_id === "string") {
         if (seen.has(call.call_id)) continue;
-        seen.add(call.call_id);
+
         if (!groups.has(turnId)) groups.set(turnId, []);
-        groups.get(turnId)!.push({ id: "rollout-tool-" + call.call_id, turnId, kind: "mcp", title: call.name.slice(0, 120),
-          createdAt: typeof row.timestamp === "string" ? row.timestamp : undefined, text: "此工具的执行明细未由 Codex 返回。" });
+        const item: TimelineItem = { id: "rollout-tool-" + call.call_id, turnId, kind: "mcp", title: call.name.slice(0, 120),
+          createdAt: typeof row.timestamp === "string" ? row.timestamp : undefined, text: "此工具的执行明细未由 Codex 返回。" };
+        seen.set(call.call_id, item);
+        groups.get(turnId)!.push(item);
       }
     }
     insertMissing(snapshot, groups);

@@ -43,6 +43,21 @@ async function openConsole(page: Page, onSend: (action: Record<string, unknown>,
   return errors;
 }
 
+test("loads older process only when expanded, including the second page", async ({page}) => {
+  const data = { ...snapshot, items: [{ ...snapshot.items[0]!, turnId: "turn", deferredProcess: true }, snapshot.items[1]!] };
+  await openConsole(page, () => {}, data);
+  let calls = 0;
+  await page.route("**/process/turn*", route => {
+    const more = new URL(route.request().url()).searchParams.has("cursor");
+    calls++;
+    return route.fulfill({json:{ok:true,data:{items:[{id:String(calls),kind:"command",command:more ? "date" : "pwd"}], nextCursor:more ? null : "next"}}});
+  });
+  await page.getByRole("button", {name:"展开执行过程"}).click();
+  await page.getByRole("button", {name:"加载更多执行明细"}).click();
+  await expect(page.locator(".command-card")).toHaveCount(2);
+  expect(calls).toBe(2);
+});
+
 test("a summary snapshot opens the conversation and explains unavailable execution details", async ({ page }) => {
   const errors = await openConsole(page, () => {}, { ...snapshot, historyDetail: "summary" });
   await expect(page.locator(".user-message")).toContainText("Original prompt");

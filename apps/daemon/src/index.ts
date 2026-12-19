@@ -85,8 +85,12 @@ function publicThread(thread: ThreadSummary): ThreadSummary {
 }
 
 async function refreshedSnapshot(id: string) {
-  const snapshot = await codex.readThread(id);
-  retainProcessItems(snapshot, snapshots.get(id));
+  const snapshot = await codex.readPreview(id);
+  const previous = snapshots.get(id);
+  if (previous && snapshot.thread.historyMode === "paginated") {
+    const active = snapshot.thread.activeTurnId;
+    if (active) retainProcessItems(snapshot, { ...previous, items: previous.items.filter(item => item.turnId === active) });
+  } else retainProcessItems(snapshot, previous);
   if (snapshot.historyDetail === "summary" || snapshot.thread.historyMode === "legacy") {
     await restoreToolHistory(snapshot).catch(() => { /* An unavailable rollout must not block history. */ });
   }
@@ -912,6 +916,17 @@ async function buildServer(): Promise<void> {
     if (!parsed.success) return reply.code(400).send(failure(request, "invalid_refresh", "线程筛选必须有效"));
     return ok(request, { scheduled: threadIndex.request(parsed.data.archived ?? false, true) });
   });
+  daemon.get<{ Params: { threadId: string; turnId: string }; Querystring: { cursor?: string } }>(
+    "/api/threads/:threadId/process/:turnId", async (request, reply) => {
+      if (!(await requireAuth(request, reply))) return;
+      const { threadId, turnId } = request.params;
+      try {
+        const server = await codex.resolve(threadId);
+        return ok(request, await server.processPage(threadId, turnId, request.query.cursor));
+      } catch {
+        return reply.code(503).send(failure(request, "process_unavailable", "无法读取这轮执行明细，请重试", true));
+      }
+    });
   daemon.get<{ Params: { threadId: string } }>("/api/threads/:threadId", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     try {

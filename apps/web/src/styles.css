@@ -632,7 +632,7 @@ html[data-theme] .app-shell:has(> .wallpaper-layer img) :is(.main-column, .timel
 html[data-theme] .app-shell:has(> .wallpaper-layer img) :is(.topbar,.timeline .message-body) {
   background: color-mix(in srgb, var(--bg) 54%, transparent);
 }
-.app-shell:has(> .wallpaper-layer img) .timeline .message-body { padding: 10px 14px; border-radius: 12px; }
+.app-shell:has(> .wallpaper-layer img) .timeline .message-body { border-radius: 8px; box-shadow: 0 0 0 5px color-mix(in srgb, var(--bg) 54%, transparent); }
 @media (min-width: 721px) {
   html[data-theme] .app-shell:has(> .wallpaper-layer img) > .drawer,
   html[data-theme] .app-shell:has(> .wallpaper-layer img) > .context-desktop .context-panel {

@@ -112,6 +112,20 @@ describe("Codex protocol mapping", () => {
 });
 
 describe("history and resend compatibility", () => {
+  it("defers completed process data, scopes item pages to a turn and skips duplicate answers", async () => {
+    const server = new CodexProcess();
+    const rpc = vi.spyOn(server, "request")
+      .mockResolvedValueOnce({ thread: { id: "t", historyMode: "paginated" } })
+      .mockResolvedValueOnce({ data: [{ id: "x", status: "completed", itemsView: "summary", items: [{ id: "u", type: "userMessage" }] }] })
+      .mockResolvedValueOnce({ data: [
+        { turnId: "other", item: { type: "commandExecution", id: "foreign" } },
+        { turnId: "x", item: { type: "agentMessage", phase: "final_answer", id: "a" } },
+        { turnId: "x", item: { type: "commandExecution", id: "c", aggregatedOutput: "test" } },
+      ], nextCursor: "next" });
+    expect((await server.readPreview("t")).items[0]?.deferredProcess).toBe(true);
+    expect(rpc).toHaveBeenLastCalledWith("thread/turns/list", expect.objectContaining({ itemsView: "summary" }), undefined);
+    expect(await server.processPage("t", "x")).toMatchObject({ items: [{ id: "c", output: "test" }], nextCursor: "next" });
+  });
   it("returns empty history for a new, unmaterialized paginated thread", async () => {
     const process = new CodexProcess();
     vi.spyOn(process, "request").mockImplementation(async (method) => {
