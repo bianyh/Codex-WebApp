@@ -16,7 +16,23 @@ Wallpapers fill the screen without stretching. When you resize a window or rotat
 
 ![Codex WebApp in dark mode with an anime wallpaper and translucent chat panels](docs/images/anime-wallpaper.jpg)
 
-*Desktop preview with a sample conversation. Wallpaper via LoliAPI.*
+### Wallpaper opacity comparison
+
+Each screenshot uses the same sample conversation. Higher opacity makes the wallpaper more visible. Click an image to enlarge it. Wallpapers via LoliAPI.
+
+| Red bridge · Light · 34% (default) | Red bridge · Light · 65% |
+| :---: | :---: |
+| ![Red bridge · Light · 34% (default)](docs/images/skins/bridge-34.jpg) | ![Red bridge · Light · 65%](docs/images/skins/bridge-65.jpg) |
+
+| Forest at night · Dark · 25% | Forest at night · Dark · 65% |
+| :---: | :---: |
+| ![Forest at night · Dark · 25%](docs/images/skins/forest-25.jpg) | ![Forest at night · Dark · 65%](docs/images/skins/forest-65.jpg) |
+
+| Sunset · Dark · 45% | Blue skies · Light · 48% |
+| :---: | :---: |
+| ![Sunset · Dark · 45%](docs/images/skins/sunset-45.jpg) | ![Blue skies · Light · 48%](docs/images/skins/blue-48.jpg) |
+
+### Minimalist themes
 
 <img width="2552" height="1340" alt="image" src="https://github.com/user-attachments/assets/4257dc7e-883f-4cac-8bb6-dcad3cefdc60" />
 <img width="2547" height="1337" alt="image" src="https://github.com/user-attachments/assets/5802f8a8-3d63-43a8-8213-c255b7168460" />

@@ -16,7 +16,23 @@
 
 ![Codex WebApp 深色主题下的二次元壁纸与半透明对话面板](docs/images/anime-wallpaper.jpg)
 
-*桌面端预览，使用演示对话。壁纸由 LoliAPI 提供。*
+### 壁纸不透明度对比
+
+使用同一段演示对话对比壁纸效果。数值越高，背景越清晰。点击图片可查看大图。壁纸来自 LoliAPI。
+
+| 红桥 · 浅色 · 34%（默认值） | 红桥 · 浅色 · 65% |
+| :---: | :---: |
+| ![红桥 · 浅色 · 34%（默认值）](docs/images/skins/bridge-34.jpg) | ![红桥 · 浅色 · 65%](docs/images/skins/bridge-65.jpg) |
+
+| 夜林 · 深色 · 25% | 夜林 · 深色 · 65% |
+| :---: | :---: |
+| ![夜林 · 深色 · 25%](docs/images/skins/forest-25.jpg) | ![夜林 · 深色 · 65%](docs/images/skins/forest-65.jpg) |
+
+| 落日 · 深色 · 45% | 晴空 · 浅色 · 48% |
+| :---: | :---: |
+| ![落日 · 深色 · 45%](docs/images/skins/sunset-45.jpg) | ![晴空 · 浅色 · 48%](docs/images/skins/blue-48.jpg) |
+
+### 极简主题
 
 <img width="2552" height="1340" alt="image" src="https://github.com/user-attachments/assets/f2338052-777d-4c06-8cbb-3f2facec86b8" />
 <img width="2547" height="1337" alt="image" src="https://github.com/user-attachments/assets/c883a2ae-3772-4401-97b7-086e381d8b80" />
