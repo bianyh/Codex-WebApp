@@ -37,7 +37,8 @@ export function useWallpaper(authenticated: boolean) {
     let stopped = false;
     let resizeTimer: number;
     let cancel: (() => void) | undefined;
-    let visible: HTMLImageElement | undefined;
+    // The layer survives revisions. Keep its decoded image until the replacement is ready.
+    let visible = layer.querySelector("img");
     const load = async () => {
       setStatus("正在挑选适合屏幕的壁纸…");
       for (let i = 0; i < 3 && !stopped; i++) {
@@ -68,7 +69,7 @@ export function useWallpaper(authenticated: boolean) {
         }
         image.removeAttribute("src");
       }
-      if (!stopped) setStatus("未取得合适的图片，已使用极简背景");
+      if (!stopped) setStatus(visible ? "未取得合适的新图片，已保留当前壁纸" : "未取得合适的图片，已使用极简背景");
     };
     let ratio = innerWidth / innerHeight;
     const resize = () => {
@@ -87,7 +88,6 @@ export function useWallpaper(authenticated: boolean) {
       cancel?.();
       clearTimeout(resizeTimer);
       window.removeEventListener("resize", resize);
-      layer.replaceChildren();
     };
   }, [enabled, revision]);
 
