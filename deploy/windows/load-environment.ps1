@@ -84,17 +84,26 @@ function Import-CodexConsoleEnvironment {
   }
 }
 
-function Get-CodexConsoleProcesses {
+function Get-CodexConsoleProcess {
   param(
     [Parameter(Mandatory)]$Config,
     [Parameter(Mandatory)][ValidateSet("runtime", "web")][string]$Role
   )
-  # Never match an unrelated Node process by a partial path or a stale PID.
-  $entry = if ($Role -eq "runtime") { "runtime.js" } else { "index.js" }
-  $entryPath = Join-Path $Config.RepoRoot "apps\daemon\dist\$entry"
-  $pattern = '\s"?' + [regex]::Escape($entryPath) + '"?\s+--codex-console-instance=' + $Config.Instance + '$'
-  Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object {
-    $_.CommandLine -match $pattern -and
-      (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $Config.OwnerSid
+  # Check only the process started by this installation. Windows may reuse
+  # a PID after a crash. A live PID alone is never enough to stop a process.
+  $record = Join-Path $Config.LogDir "$Role.process.json"
+  if (-not (Test-Path -LiteralPath $record)) { return }
+  $saved = Get-Content -Raw -LiteralPath $record | ConvertFrom-Json
+  $proc = Get-Process -Id ([int]$saved.ProcessId) -ErrorAction SilentlyContinue
+  if (-not $proc -or $proc.StartTime.ToFileTimeUtc().ToString() -ne $saved.StartTime) { return }
+  if ($saved.Instance -ne $Config.Instance -or $saved.Role -ne $Role) {
+    throw "The $Role process belongs to another installation using this data directory."
   }
+  $details = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.Id)"
+  if (-not $details) { return }
+  $owner = Invoke-CimMethod -InputObject $details -MethodName GetOwnerSid
+  if ($owner.Sid -ne $Config.OwnerSid) { throw "Unexpected owner for $Role process." }
+  $marker = "--codex-console-instance=$($Config.Instance)-$Role"
+  if (-not $details.CommandLine.Contains($marker)) { throw "Unexpected command for $Role process." }
+  return $proc
 }

@@ -16,22 +16,15 @@ function Stop-RoleProcesses {
   $taskName = "CodexConsole$Role-$($cfg.Instance)"
   $task = Get-ScheduledTask -TaskName $taskName -TaskPath "\" -ErrorAction SilentlyContinue
   if ($task -and $task.State -eq "Running") { Stop-ScheduledTask -InputObject $task }
-  $procs = @(Get-CodexConsoleProcesses -Config $cfg -Role $Role)
-  if ($procs.Count -eq 0) {
-    Write-Output "codex-console $Role is not running."
+  $proc = Get-CodexConsoleProcess -Config $cfg -Role $Role
+  if ($proc -and -not $proc.HasExited) {
+    Write-Output "Stopping codex-console $Role (PID: $($proc.Id))..."
+    & "$env:SystemRoot\System32\taskkill.exe" /PID $proc.Id /T /F | Out-Null
+    if (-not $proc.WaitForExit(5000)) { throw "Failed to stop codex-console $Role" }
   } else {
-    foreach ($p in $procs) {
-      Write-Output "Stopping codex-console $Role (PID: $($p.ProcessId))..."
-      & "$env:SystemRoot\System32\taskkill.exe" /PID $p.ProcessId /T /F | Out-Null
-      if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue)) {
-        throw "Failed to stop codex-console $Role"
-      }
-    }
+    Write-Output "codex-console $Role is not running."
   }
-  $pidFile = Join-Path $cfg.LogDir "$Role.pid"
-  if (Test-Path -LiteralPath $pidFile) {
-    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
-  }
+  Remove-Item -LiteralPath (Join-Path $cfg.LogDir "$Role.process.json") -Force -ErrorAction SilentlyContinue
 }
 
 Stop-RoleProcesses -Role "web"

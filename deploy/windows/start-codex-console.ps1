@@ -36,22 +36,11 @@ function Start-RoleProcess {
     [Parameter(Mandatory)][string]$EntryPath
   )
 
-  $marker = "--codex-console-instance=$($cfg.Instance)"
-  $existing = @(Get-CodexConsoleProcesses -Config $cfg -Role $Role)
-  if ($existing.Count -gt 0) {
-    Write-Output "codex-console $Role is already running (PID: $($existing[0].ProcessId))."
+  $marker = "--codex-console-instance=$($cfg.Instance)-$Role"
+  $existing = Get-CodexConsoleProcess -Config $cfg -Role $Role
+  if ($existing) {
+    Write-Output "codex-console $Role is already running (PID: $($existing.Id))."
     return
-  }
-
-  if ($Foreground) {
-    Write-Output "Starting codex-console $Role in foreground..."
-    Push-Location $cfg.RepoRoot
-    try {
-      & $cfg.NodeExe $EntryPath $marker
-      exit $LASTEXITCODE
-    } finally {
-      Pop-Location
-    }
   }
 
   $outLog = Join-Path $cfg.LogDir "$Role.out.log"
@@ -65,8 +54,19 @@ function Start-RoleProcess {
     -RedirectStandardError $errLog `
     -PassThru
 
-  Set-Content -LiteralPath (Join-Path $cfg.LogDir "$Role.pid") -Value $proc.Id -Encoding ASCII
+  $record = Join-Path $cfg.LogDir "$Role.process.json"
+  $metadata = @{
+    ProcessId = $proc.Id
+    StartTime = $proc.StartTime.ToFileTimeUtc().ToString()
+    Instance  = $cfg.Instance
+    Role      = $Role
+  }
+  $metadata | ConvertTo-Json -Compress | Set-Content -LiteralPath $record -Encoding ASCII
   Write-Output "Started codex-console $Role (PID: $($proc.Id)). Logs: $outLog"
+  if ($Foreground) {
+    $proc.WaitForExit()
+    exit $proc.ExitCode
+  }
 }
 
 if (-not $WebOnly) {

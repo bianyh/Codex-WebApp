@@ -48,7 +48,7 @@ async function instance(name) {
     }
     throw new Error(name + " did not connect to its Codex runtime");
   };
-  const pid = async role => Number(await readFile(path.join(dir, "logs", role + ".pid"), "utf8"));
+  const pid = async role => JSON.parse(await readFile(path.join(dir, "logs", role + ".process.json"), "utf8")).ProcessId;
   instances.push(run);
   run("start");
   await check();
@@ -69,5 +69,6 @@ try {
   console.log("Web-only restart preserved both runtimes and the other installation");
 } finally {
   for (const run of instances) run("stop", "-IncludeRuntime");
-  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  await sleep(500);
+  await rm(root, { recursive: true, force: true });
 }
