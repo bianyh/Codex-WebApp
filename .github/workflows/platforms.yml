@@ -33,6 +33,7 @@ jobs:
       - run: npm test
       - name: Install the tested Codex CLI on the disposable runner
         run: npm install --global @openai/codex@0.177.4
+      - run: npm run codex:schema
       - name: Check Windows process isolation across two installations
         timeout-minutes: 3
         if: runner.os == 'Windows'

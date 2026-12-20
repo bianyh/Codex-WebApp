@@ -8,7 +8,17 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import argon2 from "argon2";
 import { WebSocket } from "ws";
-import { resolveCommandForSpawn } from "../apps/daemon/src/spawnCommand.mjs";
+import { isWindows, resolveCommandForSpawn, terminateProcessTree } from "../apps/daemon/src/platform.ts";
+
+// On Windows the npm launcher and its native child can hold the temporary
+// working directory independently. End the entire test tree before cleanup.
+async function stopTestProcess(proc) {
+  if (!proc || !proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
+  const exited = new Promise(resolve => proc.once("exit", resolve));
+  if (isWindows) terminateProcessTree(proc, "SIGKILL");
+  else proc.kill("SIGTERM");
+  await exited;
+}
 
 // Keep the local mock independent of a running dual-profile daemon.
 delete process.env.CODEX_OFFICIAL_PROXY_URL;
@@ -141,9 +151,7 @@ try {
   console.log("Legacy resume history:", resumed.thread.historyMode, resumed.thread.turns.length);
   const legacyTurnId = resumed.thread.turns.at(-1)?.id;
   assert.equal(legacyTurnId, turnId);
-  const stopped = new Promise((resolve) => child.once("exit", resolve));
-  child.kill("SIGTERM");
-  await stopped;
+  await stopTestProcess(child);
   process.env.CODEX_HOME = home;
   process.env.CODEX_CWD = root;
   const { CodexProcess } = await import("../apps/daemon/src/codex.ts");
@@ -252,7 +260,7 @@ requires_openai_auth = false
   await new Promise((resolve) => portProbe.close(resolve));
   const repo = path.resolve(import.meta.dirname, "..");
   const env = {
-    ...process.env, CODEX_CONSOLE_HOST: "127.0.0.1", CODEX_CONSOLE_PORT: String(port),
+    ...process.env, ...(isWindows ? { USERPROFILE: root } : {}), CODEX_CONSOLE_HOST: "127.0.0.1", CODEX_CONSOLE_PORT: String(port),
     CODEX_CONSOLE_DATA_DIR: dataDir, CODEX_CONSOLE_RUNTIME_DIR: path.join(root, "ipc"), LOG_LEVEL: "silent",
   };
   const startService = name => spawn(process.execPath, ["--import", "tsx", "apps/daemon/src/" + name + ".ts"], {
@@ -469,21 +477,9 @@ requires_openai_auth = false
 } finally {
   for (const waiter of pending.values()) clearTimeout(waiter.timer);
   if (adapter) await adapter.stop();
-  if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
-    const exited = new Promise((resolve) => daemon.once("exit", resolve));
-    daemon.kill("SIGTERM");
-    await exited;
-  }
-  if (runtime && runtime.exitCode === null && runtime.signalCode === null) {
-    const exited = new Promise(resolve => runtime.once("exit", resolve));
-    runtime.kill("SIGTERM");
-    await exited;
-  }
-  if (child.exitCode === null && child.signalCode === null) {
-    const exited = new Promise((resolve) => child.once("exit", resolve));
-    child.kill("SIGTERM");
-    await exited;
-  }
+  await stopTestProcess(daemon);
+  await stopTestProcess(runtime);
+  await stopTestProcess(child);
   await new Promise((resolve) => provider.close(resolve));
-  await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  await rm(root, { recursive: true, force: true, maxRetries: isWindows ? 10 : 0, retryDelay: 150 });
 }
