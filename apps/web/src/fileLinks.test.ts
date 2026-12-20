@@ -32,4 +32,13 @@ describe("conversation file links", () => {
     expect(resolveLocalFileHref("/tmp/Report.pdf#page=0")).toEqual({ path: "/tmp/Report.pdf" });
     expect(resolveLocalFileHref("/tmp/Report.pdf#page=9999999999999999999999")).toEqual({ path: "/tmp/Report.pdf" });
   });
+
+  it("resolves Windows drive paths, file URIs, line suffixes, and relative paths", () => {
+    expect(resolveLocalFileHref("C:\\Users\\demo\\project\\app.ts:42:3", "C:\\workspace")).toEqual({ path: "C:\\Users\\demo\\project\\app.ts" });
+    expect(resolveLocalFileHref("C:/Users/demo/project/app.ts#L12C4", "C:\\workspace")).toEqual({ path: "C:\\Users\\demo\\project\\app.ts" });
+    expect(resolveLocalFileHref("file:///C:/Users/demo/report.pdf#page=4")).toEqual({ path: "C:\\Users\\demo\\report.pdf", pdfPage: 4 });
+    expect(resolveLocalFileHref("sandbox:/D:/docs/guide.pdf#page=2")).toEqual({ path: "D:\\docs\\guide.pdf", pdfPage: 2 });
+    expect(resolveLocalFileHref("../README.md:9", "C:\\workspace\\src")).toEqual({ path: "C:\\workspace\\README.md" });
+    expect(resolveLocalFileHref("apps/web/main.tsx", "C:\\workspace")).toEqual({ path: "C:\\workspace\\apps\\web\\main.tsx" });
+  });
 });

@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
+import { isWindows, shellSpawnArgs, terminateProcessTree } from "./platform.js";
 
 const maxOutputBytes = 1024 * 1024;
 const commandTimeoutMs = 10 * 60_000;
@@ -23,16 +24,6 @@ export function validateShellCommand(value: string): string {
   return command;
 }
 
-function terminateProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (!child.pid) return;
-  try {
-    if (process.platform !== "win32") process.kill(-child.pid, signal);
-    else child.kill(signal);
-  } catch {
-    try { child.kill(signal); } catch { /* The process has already exited. */ }
-  }
-}
-
 export function runWorkspaceCommand(input: {
   command: string;
   cwd: string;
@@ -51,16 +42,17 @@ export function runWorkspaceCommand(input: {
     let killTimer: NodeJS.Timeout | undefined;
     let settled = false;
 
-    const child = spawn(input.shell, ["-c", command], {
+    const child = spawn(input.shell, shellSpawnArgs(input.shell, command), {
       cwd: input.cwd,
-      detached: process.platform !== "win32",
+      detached: !isWindows,
+      windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, TERM: process.env.TERM ?? "xterm-256color" },
     });
 
     const stop = () => {
-      terminateProcessGroup(child, "SIGTERM");
-      killTimer ??= setTimeout(() => terminateProcessGroup(child, "SIGKILL"), 1500);
+      terminateProcessTree(child, "SIGTERM");
+      killTimer ??= setTimeout(() => terminateProcessTree(child, "SIGKILL"), 1500);
       killTimer.unref();
     };
     const onAbort = () => {

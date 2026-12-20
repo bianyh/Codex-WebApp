@@ -1,7 +1,8 @@
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { defaultShellCommand, isWindows } from "./platform.js";
 import { runWorkspaceCommand, validateShellCommand } from "./workspaceCommand.js";
 
 describe("workspace shell commands", () => {
@@ -13,24 +14,43 @@ describe("workspace shell commands", () => {
 
   it("runs arbitrary shell syntax in the selected directory", async () => {
     const cwd = await mkdtemp(path.join(os.tmpdir(), "codex-console-shell-"));
-    const result = await runWorkspaceCommand({
-      command: "printf 'hello' | tr a-z A-Z > result.txt && cat result.txt",
-      cwd,
-      shell: "/bin/bash",
-    });
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe("HELLO");
-    expect(await readFile(path.join(cwd, "result.txt"), "utf8")).toBe("HELLO");
+    try {
+      const result = isWindows
+        ? await runWorkspaceCommand({
+          command: "[System.IO.File]::WriteAllText('result.txt', ('hello').ToUpper()); Write-Host -NoNewline (Get-Content -Raw 'result.txt')",
+          cwd,
+          shell: defaultShellCommand(),
+        })
+        : await runWorkspaceCommand({
+          command: "printf 'hello' | tr a-z A-Z > result.txt && cat result.txt",
+          cwd,
+          shell: "/bin/bash",
+        });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.trim()).toBe("HELLO");
+      expect((await readFile(path.join(cwd, "result.txt"), "utf8")).trim()).toBe("HELLO");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
   });
 
   it("stops a running process group through AbortSignal", async () => {
     const cwd = await mkdtemp(path.join(os.tmpdir(), "codex-console-shell-"));
-    const controller = new AbortController();
-    const running = runWorkspaceCommand({ command: "sleep 30", cwd, shell: "/bin/bash", signal: controller.signal });
-    setTimeout(() => controller.abort(), 50);
-    const result = await running;
-    expect(result.aborted).toBe(true);
-    expect(result.exitCode).not.toBe(0);
-    expect(result.durationMs).toBeLessThan(3000);
+    try {
+      const controller = new AbortController();
+      const running = runWorkspaceCommand({
+        command: isWindows ? "Start-Sleep -Seconds 30" : "sleep 30",
+        cwd,
+        shell: isWindows ? defaultShellCommand() : "/bin/bash",
+        signal: controller.signal,
+      });
+      setTimeout(() => controller.abort(), isWindows ? 200 : 50);
+      const result = await running;
+      expect(result.aborted).toBe(true);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.durationMs).toBeLessThan(5000);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
   });
 });

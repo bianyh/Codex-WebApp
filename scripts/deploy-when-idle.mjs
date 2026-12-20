@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { artifactFingerprint, validateBuildManifest } from "./build-manifest.mjs";
+import { resolveCommandForSpawn } from "./spawn-command.mjs";
 
 export function isIdleHealth(response) {
   const state = response?.data;
@@ -27,12 +28,17 @@ export async function prepareRelease(buildDir, release, repo) {
   await cp(buildDir, release, { recursive: true, errorOnExist: true, force: false });
   await chmod(release, 0o700);
   await cp(path.join(repo, "package.json"), path.join(release, "package.json"));
-  await symlink(await realpath(path.join(repo, "node_modules")), path.join(release, "node_modules"));
+  await symlink(await realpath(path.join(repo, "node_modules")), path.join(release, "node_modules"), process.platform === "win32" ? "junction" : undefined);
 }
 
 async function run(command, args) {
+  const spec = resolveCommandForSpawn(command, args);
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(spec.command, spec.args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
+    });
     let output = "";
     child.stdout.on("data", (chunk) => { output += chunk; });
     child.stderr.on("data", (chunk) => { output += chunk; });

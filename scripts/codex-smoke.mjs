@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import argon2 from "argon2";
 import { WebSocket } from "ws";
+import { resolveCommandForSpawn } from "./spawn-command.mjs";
 
 // Keep the local mock independent of a running dual-profile daemon.
 delete process.env.CODEX_OFFICIAL_PROXY_URL;
@@ -45,7 +46,15 @@ const provider = createServer(async (request, response) => {
 await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
 const providerPort = provider.address().port;
 await writeFile(path.join(home, "config.toml"), `model = "smoke-model"\nmodel_provider = "smoke"\n[model_providers.smoke]\nname = "Isolated smoke provider"\nbase_url = "http://127.0.0.1:${providerPort}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n`, { mode: 0o600 });
-const child = spawn(process.env.CODEX_COMMAND ?? "codex", ["app-server", "--listen", "stdio://"], { cwd: root, env: { ...process.env, CODEX_HOME: home }, stdio: ["pipe", "pipe", "pipe"] });
+const smokeEnv = { ...process.env, CODEX_HOME: home };
+const codexSpec = resolveCommandForSpawn(process.env.CODEX_COMMAND ?? "codex", ["app-server", "--listen", "stdio://"], smokeEnv);
+const child = spawn(codexSpec.command, codexSpec.args, {
+  cwd: root,
+  env: smokeEnv,
+  stdio: ["pipe", "pipe", "pipe"],
+  windowsHide: true,
+  windowsVerbatimArguments: codexSpec.windowsVerbatimArguments,
+});
 const pending = new Map();
 const notifications = [];
 let sequence = 0;

@@ -1,8 +1,10 @@
-import { lstat, mkdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, realpath } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import path from "node:path";
 import { CodexJsonlReader, maxFrameBytes } from "./codexJsonl.js";
 import { config } from "./config.js";
+import { isWindows } from "./platform.js";
 import type { AdapterCapabilities, CodexProfile, PendingRequest, QueueEntry, RuntimeSettings, ThreadSummary } from "./types.js";
 
 export type RuntimeQueue = { thread: ThreadSummary; entries: QueueEntry[] };
@@ -21,9 +23,22 @@ export type RuntimeState = {
 };
 
 export const runtimeDir = process.env.CODEX_CONSOLE_RUNTIME_DIR || path.join(config.dataDir, "runtime");
+
+export async function runtimePipeName(channel: string): Promise<string> {
+  const canonical = (await realpath(runtimeDir)).toLowerCase();
+  const key = createHash("sha256").update(canonical).digest("hex").slice(0, 32);
+  return `\\\\.\\pipe\\codex-console-${key}-${channel}`;
+}
+
 export async function socketPath(profile: CodexProfile, create = false) {
   if (create) await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
   const dir = await lstat(runtimeDir);
+  if (isWindows) {
+    if (!dir.isDirectory()) {
+      throw new Error("Codex runtime directory must be a directory");
+    }
+    return runtimePipeName(profile);
+  }
   if (!dir.isDirectory() || dir.uid !== process.getuid?.() || (dir.mode & 0o077)) {
     throw new Error("Codex runtime directory must be private and owned by the current user");
   }
@@ -51,8 +66,10 @@ export async function connectRuntime(profile: CodexProfile, callbacks: {
   disconnect: () => void;
 }): Promise<Socket> {
   const filename = await socketPath(profile);
-  const file = await lstat(filename);
-  if (!file.isSocket() || file.uid !== process.getuid?.() || (file.mode & 0o077)) throw new Error("Invalid runtime socket");
+  if (!isWindows) {
+    const file = await lstat(filename);
+    if (!file.isSocket() || file.uid !== process.getuid?.() || (file.mode & 0o077)) throw new Error("Invalid runtime socket");
+  }
   return new Promise((resolve, reject) => {
     const socket = createConnection(filename);
     const timer = setTimeout(() => socket.destroy(new Error("Codex runtime handshake timed out")), 20000);
@@ -88,7 +105,7 @@ export async function launchStandaloneRuntime() {
   const dev = import.meta.url.endsWith(".ts");
   const entry = fileURLToPath(new URL(dev ? "./runtime.ts" : "./runtime.js", import.meta.url));
   const child = spawn(process.execPath, [...dev ? ["--import", "tsx"] : [], entry], {
-    detached: true, stdio: "ignore",
+    detached: true, stdio: "ignore", windowsHide: true,
   });
   child.on("error", () => console.warn("Unable to start the standalone Codex runtime"));
   child.unref();

@@ -30,7 +30,7 @@ describe("cross-profile continuation", () => {
     const dir = await mkdtemp(path.join(tmpdir(), "continue-"));
     try {
       await expect(withConversationTranscript(dir, dir, [turn], "test", async (source) => {
-        expect((await stat(source.path)).mode & 0o777).toBe(0o600);
+        if (process.platform !== "win32") expect((await stat(source.path)).mode & 0o777).toBe(0o600);
         const data = await readFile(source.path, "utf8");
         expect(data).not.toContain("private");
         const rows = data.trim().split("\n").map((line) => JSON.parse(line));

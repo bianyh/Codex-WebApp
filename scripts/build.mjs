@@ -4,14 +4,21 @@ import { writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { sourceFingerprint, artifactFingerprint } from "./build-manifest.mjs";
+import { resolveCommandForSpawn } from "./spawn-command.mjs";
 
 const output = process.env.CODEX_CONSOLE_BUILD_DIR;
 const sourceBefore = output ? await sourceFingerprint(process.cwd()) : undefined;
 for (const [script, relativePath] of [["build:web", "dist/web"], ["build:daemon", "apps/daemon/dist"]]) {
   const args = ["run", script];
   if (output) args.push("--", "--outDir", path.resolve(output, relativePath));
+  const spec = process.env.npm_execpath
+    ? { command: process.execPath, args: [process.env.npm_execpath, ...args] }
+    : resolveCommandForSpawn("npm", args);
   await new Promise((resolve, reject) => {
-    const child = spawn("npm", args, { stdio: "inherit" });
+    const child = spawn(spec.command, spec.args, {
+      stdio: "inherit",
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
+    });
     child.once("error", reject);
     child.once("exit", (code) => code === 0 ? resolve() : reject(new Error(`${script} exited with ${code}`)));
   });

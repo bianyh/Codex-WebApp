@@ -7,6 +7,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { WebSocket } from "ws";
 
@@ -52,7 +53,8 @@ async function eventually(read, check) {
   throw new Error("Timed out waiting for " + check);
 }
 
-it.skipIf(process.platform !== "linux")("reattaches to both running profiles and restores pending approvals and queues after Web SIGKILL", async () => {
+it.skipIf(process.platform !== "linux" && process.platform !== "win32")("reattaches to both running profiles and restores pending approvals and queues after Web SIGKILL", async () => {
+  const isWin = process.platform === "win32";
   const dir = await mkdtemp(path.join(tmpdir(), "rt-"));
   const portProbe = createServer().listen(0, "127.0.0.1");
   await once(portProbe, "listening");
@@ -60,16 +62,33 @@ it.skipIf(process.platform !== "linux")("reattaches to both running profiles and
   await new Promise(resolve => portProbe.close(resolve));
   const base = "http://127.0.0.1:" + port;
   const env = {
-    HOME: dir, PATH: process.env.PATH, CODEX_CWD: dir, CODEX_COMMAND: dir + "/mock.mjs",
-    CODEX_CONSOLE_DATA_DIR: dir + "/data", CODEX_CONSOLE_RUNTIME_DIR: dir + "/ipc",
+    ...(isWin ? {
+      SystemRoot: process.env.SystemRoot,
+      WINDIR: process.env.WINDIR,
+      PATHEXT: process.env.PATHEXT,
+      COMSPEC: process.env.COMSPEC,
+      TEMP: dir,
+      TMP: dir,
+      USERPROFILE: dir,
+      APPDATA: process.env.APPDATA,
+      LOCALAPPDATA: process.env.LOCALAPPDATA,
+    } : {}),
+    HOME: dir, PATH: process.env.PATH, CODEX_CWD: dir, CODEX_COMMAND: path.join(dir, "mock.mjs"),
+    CODEX_CONSOLE_DATA_DIR: path.join(dir, "data"), CODEX_CONSOLE_RUNTIME_DIR: path.join(dir, "ipc"),
     CODEX_OFFICIAL_PROXY_URL: "http://127.0.0.1:1", CODEX_CONSOLE_PORT: String(port), LOG_LEVEL: "error",
   };
-  const args = name => ["--import", createRequire(import.meta.url).resolve("tsx"), path.resolve("apps/daemon/src/" + name + ".ts")];
-  const run = name => spawn(process.execPath, args(name), { cwd: dir, env, detached: true, stdio: ["ignore","ignore","inherit"] });
+  const tsxLoader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+  const args = name => ["--import", tsxLoader, path.resolve("apps/daemon/src/" + name + ".ts")];
+  const run = name => spawn(process.execPath, args(name), { cwd: dir, env, detached: !isWin, windowsHide: true, stdio: ["ignore","ignore","inherit"] });
   const stop = async (child, signal) => {
     if (!child || child.exitCode !== null || child.signalCode) return;
     const exited = once(child, "exit");
-    process.kill(-child.pid, signal);
+    if (isWin) {
+      try { execFileSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" }); }
+      catch { try { child.kill(); } catch {} }
+    } else {
+      process.kill(-child.pid, signal);
+    }
     await exited;
   };
   let runtime, web, socket, cookie;
@@ -96,8 +115,10 @@ it.skipIf(process.platform !== "linux")("reattaches to both running profiles and
     runtime = run("runtime");
     web = run("index");
     await eventually(health, data => data.runtimeConnected);
-    expect((await stat(dir+"/ipc")).mode & 0o777).toBe(0o700);
-    expect((await stat(dir+"/ipc/api.sock")).mode & 0o777).toBe(0o600);
+    if (!isWin) {
+      expect((await stat(dir+"/ipc")).mode & 0o777).toBe(0o700);
+      expect((await stat(dir+"/ipc/api.sock")).mode & 0o777).toBe(0o600);
+    }
     await api("auth/login",{password});
     await connect();
     for (const profile of ["api","official"]) {
@@ -131,6 +152,6 @@ it.skipIf(process.platform !== "linux")("reattaches to both running profiles and
     socket?.terminate();
     await stop(web,"SIGKILL");
     await stop(runtime,"SIGTERM");
-    await rm(dir,{recursive:true,force:true});
+    await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100});
   }
 },45000);

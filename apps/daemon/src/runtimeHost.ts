@@ -3,6 +3,7 @@ import { createServer, type Socket } from "node:net";
 import { once } from "node:events";
 import type { CodexProcess } from "./codex.js";
 import { CodexFrameTooLarge, CodexJsonlReader } from "./codexJsonl.js";
+import { isWindows } from "./platform.js";
 import { sendFrame, socketPath, type RuntimeQueue, type RuntimeState } from "./runtimeLink.js";
 import type { CodexProfile, ConsoleEvent } from "./types.js";
 
@@ -125,7 +126,7 @@ export async function serveProfile(profile: CodexProfile, codex: CodexProcess) {
   });
   server.listen(filename);
   await once(server, "listening");
-  await chmod(filename, 0o600);
+  if (!isWindows) await chmod(filename, 0o600);
   void codex.start().catch(() => console.warn("[runtime] Codex startup failed; will retry on connection"));
   return () => { unsubscribe(); client?.destroy(); server.close(); };
 }

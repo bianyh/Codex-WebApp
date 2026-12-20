@@ -81,8 +81,8 @@ CODEX_CONSOLE_DATA_DIR="$HOME/.local/state/codex-console" \
 - `CODEX_COMMAND`：Codex 不在 `PATH` 时填写绝对可执行文件路径。
 - `CODEX_OFFICIAL_PROXY_URL`：官方账号 Profile 使用的 HTTP 代理地址，例如本机 Clash HTTP 监听地址。此变量只传给官方 Codex app-server，API Profile 沿用现有网络设置。
 - `CODEX_OFFICIAL_HOME`：可选，官方账号专用的 Codex 数据目录。默认位于 `CODEX_CONSOLE_DATA_DIR/profiles/official/codex-home`，目录在仓库之外。
-- `CODEX_CONSOLE_SHELL`：命令窗口使用的 Shell，默认取 `$SHELL`，否则为 `/bin/bash`。该窗口可绕过 Codex 审批执行 daemon 用户有权执行的任意命令，应只在受信网络中启用服务。
-- `CODEX_CONSOLE_LIBREOFFICE`：可选，Word 和 PowerPoint 预览使用的 `libreoffice` 可执行文件；不在服务的 `PATH` 时设置绝对路径。
+- `CODEX_CONSOLE_SHELL`：命令窗口使用的 Shell，Linux/macOS 默认取 `$SHELL` 或 `/bin/bash`，Windows 默认为 `powershell.exe`（也支持 `pwsh.exe`、`cmd.exe` 或 Git Bash）。该窗口可绕过 Codex 审批执行 daemon 用户有权执行的任意命令，应只在受信网络中启用服务。
+- `CODEX_CONSOLE_LIBREOFFICE`：可选，Word 和 PowerPoint 预览使用的可执行文件（Linux/macOS 默认 `libreoffice`，Windows 默认 `soffice`）；不在服务的 `PATH` 时设置绝对路径。
 - `CODEX_CONSOLE_ORIGIN`：使用固定域名或反向代理时填写完整 Origin，例如 `https://codex.example.com`。
 
 快速前台验证可以这样运行：
@@ -144,6 +144,37 @@ loginctl enable-linger "$USER"
 ```
 
 如果服务无法启动，先查看 `systemctl --user status` 和日志，重点检查 Node 路径、工作目录、端口和 `CODEX_COMMAND`，不要删除状态目录。
+
+## 6b. Windows 本机后台运行与开机自启
+
+Windows 10/11 支持原生运行（无需 WSL），Web 与运行服务之间通过基于 `CODEX_CONSOLE_RUNTIME_DIR` 派生的本机私有命名管道（Named Pipes）通信，并支持直接启动 npm 安装的 `codex.cmd` 或独立 `codex.exe`。
+
+将机器相关配置写在仓库外的 `%USERPROFILE%\.config\codex-console\environment`（与 Linux 相同的 `KEY=VALUE` 格式），然后使用 `deploy/windows/` 下的 PowerShell 脚本管理后台进程：
+
+```powershell
+# 同时启动 runtime 与 Web 后台进程（日志位于 ~/.local/state/codex-console/logs）
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\start-codex-console.ps1
+
+# 仅停止 Web（不中断正在执行的 Codex 任务）
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\stop-codex-console.ps1
+
+# 同时停止 Web 与 runtime
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\stop-codex-console.ps1 -IncludeRuntime
+```
+
+如需登录桌面时自动启动（无需管理员权限），可注册用户级计划任务 `CodexConsoleRuntime` 和 `CodexConsoleWeb`：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\install-tasks.ps1 -StartNow
+```
+
+检查健康接口：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8787/api/healthz
+```
+
+注意：外部 Codex CLI 窗口的 Turn 自动发现依赖 Linux `/proc/<pid>/fd`，在 Windows 上自动降级关闭；通过 Codex WebApp 发起和管理的会话、审批、排队、文件预览和直接命令窗口均可正常使用。
 
 ## 7. 输出访问信息
 

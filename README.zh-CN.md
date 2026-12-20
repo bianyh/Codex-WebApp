@@ -47,7 +47,7 @@
           | HTTP + WebSocket
           v
 codex-console Web
-          | 本机私有 Unix 套接字
+          | 本机私有 Unix 套接字（Linux/macOS）或命名管道（Windows）
           v
 codex-console-runtime
           |

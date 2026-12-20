@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { videoFormat } from "./mediaFile.js";
+import { childSystemEnv, isWindows, resolveCommandForSpawn } from "./platform.js";
 import { resolveServerPath } from "./serverDirectory.js";
 
 const execute = promisify(execFile);
@@ -50,14 +51,19 @@ export class VideoPreview {
     try {
       const movOptions = demuxer === "mov" ? ["-enable_drefs", "0", "-use_absolute_path", "0"] : [];
       try {
-        await execute(command, ["-hide_banner", "-loglevel", "error", "-nostdin",
+        const env = childSystemEnv(process.env, {
+          PATH: process.env.PATH,
+          LANG: process.env.LANG ?? "C.UTF-8",
+          ...(isWindows ? { TEMP: directory, TMP: directory } : {}),
+        });
+        const spec = resolveCommandForSpawn(command, ["-hide_banner", "-loglevel", "error", "-nostdin",
           "-protocol_whitelist", "file", "-f", demuxer, ...movOptions, "-threads", "2", "-i", source,
           "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1", "-filter_threads", "1",
           "-vf", "scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-threads", "2",
           "-c:a", "aac", "-ac", "2", "-movflags", "+faststart", "-fs", String(outputLimit), filename,
-        ], { cwd: directory, timeout: 180_000, maxBuffer: 128 * 1024, signal: this.controller.signal, killSignal: "SIGKILL",
-          env: { PATH: process.env.PATH, LANG: process.env.LANG ?? "C.UTF-8" } });
+        ], env);
+        await execute(spec.command, spec.args, { cwd: directory, timeout: 180_000, maxBuffer: 128 * 1024, signal: this.controller.signal, killSignal: "SIGKILL", windowsHide: true, env });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new VideoPreviewError(503, "ffmpeg_unavailable", "服务器未安装 FFmpeg，无法生成兼容版本。");
         throw new VideoPreviewError(422, "video_conversion_failed", "无法生成兼容版本，视频可能损坏、编码不支持或转换超时。");

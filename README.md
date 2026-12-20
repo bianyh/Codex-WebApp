@@ -47,7 +47,7 @@ Phone / desktop browser
           | HTTP + WebSocket
           v
 codex-console Web
-          | private Unix sockets
+          | private Unix sockets (Linux/macOS) or named pipes (Windows)
           v
 codex-console-runtime
           |

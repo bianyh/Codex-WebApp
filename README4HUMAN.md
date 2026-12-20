@@ -6,14 +6,14 @@ This document contains the manual installation, configuration, deployment, secur
 
 ## Overview
 
-Codex WebApp is a self-hosted mobile console. Codex runs on the local machine, while a phone or desktop browser connects to the local `codex-console` daemon. A separate runtime owns the official `codex app-server` processes and communicates with Web over private Unix sockets.
+Codex WebApp is a self-hosted mobile console. Codex runs on the local machine, while a phone or desktop browser connects to the local `codex-console` daemon. A separate runtime owns the official `codex app-server` processes and communicates with Web over private Unix sockets on Linux/macOS or private local named pipes on Windows.
 
 ```text
 Phone / desktop browser
               | HTTP + WebSocket
               v
 codex-console Web
-          | private Unix sockets
+          | private Unix sockets / Windows named pipes
           v
 codex-console-runtime
               | stdin/stdout JSONL
@@ -25,7 +25,7 @@ official codex app-server -> local projects and tools
 
 ## Requirements
 
-- Linux or macOS. The user-level systemd deployment below requires Linux.
+- Linux, macOS, or Windows 10/11. The user-level systemd deployment below requires Linux; native Windows uses the PowerShell scripts under `deploy/windows/`.
 - Node.js 22.13 or newer and npm 10 or newer.
 - The official Codex CLI installed and logged in for the same user that runs the daemon.
 - Git.
@@ -76,8 +76,8 @@ Configuration is supplied through environment variables:
 | `CODEX_COMMAND` | `codex` | Codex executable. Use an absolute path with version managers. |
 | `CODEX_OFFICIAL_PROXY_URL` | unset | HTTP proxy for the isolated official ChatGPT Codex profile, such as a local Clash HTTP proxy. It is passed only to that Codex process. |
 | `CODEX_OFFICIAL_HOME` | `$CODEX_CONSOLE_DATA_DIR/profiles/official/codex-home` | Optional isolated Codex data directory for official-account login and threads. Keep it outside the repository. |
-| `CODEX_CONSOLE_SHELL` | `$SHELL` or `/bin/bash` | Shell executable used by the direct command window. |
-| `CODEX_CONSOLE_LIBREOFFICE` | `libreoffice` | Optional LibreOffice executable used for Word and PowerPoint previews; use its absolute path if it is not on the daemon's `PATH`. |
+| `CODEX_CONSOLE_SHELL` | `$SHELL` or `/bin/bash` (`powershell.exe` on Windows) | Shell executable used by the direct command window. Supports POSIX shells (`-c`), PowerShell/`pwsh`, and `cmd.exe`. |
+| `CODEX_CONSOLE_LIBREOFFICE` | `libreoffice` (`soffice` on Windows) | Optional LibreOffice executable used for Word and PowerPoint previews; use its absolute path if it is not on the daemon's `PATH`. |
 | `CODEX_CONSOLE_FFMPEG` | `ffmpeg` | Optional FFmpeg executable used for video compatibility playback. |
 | `CODEX_CONSOLE_SESSION_DAYS` | `7` | Session lifetime in days. |
 | `LOG_LEVEL` | `info` | Fastify log level. |
@@ -165,6 +165,39 @@ Wait until all tasks and pending requests finish before stopping or upgrading th
 The external Turn detector reads rollout links through `/proc/<pid>/fd` for the same user. Do not add systemd options such as `PrivateTmp=true` or `ProtectSystem=true`, which create an isolated mount namespace and break that detection.
 
 Copy both units into the user configuration directory: do not symlink it to a repository on a late-mounted disk. For a checkout on a separate mount, add a machine-local `RequiresMountsFor=/actual/repository/path` dependency to `[Unit]`. The template waits for the configured Node executable and built daemon before starting.
+
+## Background Service on Windows
+
+Native Windows runs the same two-process architecture (`codex-console-runtime` + `codex-console` Web) connected over per-user local Windows named pipes derived from `CODEX_CONSOLE_RUNTIME_DIR`.
+
+Keep machine-specific overrides outside Git in `%USERPROFILE%\.config\codex-console\environment` using the same `KEY=VALUE` format (for example `CODEX_CONSOLE_REPO`, `CODEX_CWD`, `CODEX_COMMAND`, `CODEX_CONSOLE_HOST`, `CODEX_CONSOLE_SHELL`, and `CODEX_OFFICIAL_PROXY_URL`).
+
+Start or stop the two background processes manually from PowerShell:
+
+```powershell
+# Start both runtime and Web in the background (hidden windows, logs under ~/.local/state/codex-console/logs)
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\start-codex-console.ps1
+
+# Stop only Web (keeps Codex runtime and active turns running)
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\stop-codex-console.ps1
+
+# Stop both Web and runtime
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\stop-codex-console.ps1 -IncludeRuntime
+```
+
+To auto-start at user logon without administrator privileges, register user-level Scheduled Tasks (`CodexConsoleRuntime` and `CodexConsoleWeb`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\install-tasks.ps1 -StartNow
+
+# Remove the Scheduled Tasks and stop both processes
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\uninstall-tasks.ps1
+```
+
+Notes for Windows:
+- `npm run start` also works directly on Windows and launches a detached local runtime automatically when `CODEX_CONSOLE_RUNTIME_DIR` is not set externally.
+- If `CODEX_CONSOLE_HOST=0.0.0.0` is enabled for phone access over LAN, allow inbound TCP port `8787` (or your configured port) on your Private network profile in Windows Defender Firewall, or access the machine over Tailscale/VPN.
+- External Codex CLI Turn discovery reads Linux `/proc/<pid>/fd` rollout links and is therefore Linux-only; turns started or managed through Codex WebApp work normally on Windows.
 
 ## Security
 
