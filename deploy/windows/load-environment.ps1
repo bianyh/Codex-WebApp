@@ -46,6 +46,19 @@ function Import-CodexConsoleEnvironment {
     Join-Path $dataDir "runtime"
   }
 
+  $repoRoot = (Resolve-Path -LiteralPath $repoRoot).ProviderPath
+  $dataDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dataDir)
+  $runtimeDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($runtimeDir)
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $hash = [Security.Cryptography.SHA256]::Create()
+  try {
+    $identity = ($sid, $repoRoot, $dataDir, $runtimeDir) -join [char]0
+    $digest = $hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity.ToLowerInvariant()))
+    $instance = [BitConverter]::ToString($digest, 0, 12).Replace("-", "")
+  } finally {
+    $hash.Dispose()
+  }
+
   [System.Environment]::SetEnvironmentVariable("CODEX_CONSOLE_DATA_DIR", $dataDir, "Process")
   [System.Environment]::SetEnvironmentVariable("CODEX_CONSOLE_RUNTIME_DIR", $runtimeDir, "Process")
   if (-not $env:NODE_ENV) {
@@ -59,6 +72,8 @@ function Import-CodexConsoleEnvironment {
   $resolvedNode = (Get-Command $nodeExe -ErrorAction Stop).Source
 
   return [pscustomobject]@{
+    Instance   = $instance
+    OwnerSid   = $sid
     RepoRoot   = $repoRoot
     DataDir    = $dataDir
     RuntimeDir = $runtimeDir
@@ -71,13 +86,15 @@ function Import-CodexConsoleEnvironment {
 
 function Get-CodexConsoleProcesses {
   param(
-    [Parameter(Mandatory)]
-    [ValidateSet("runtime", "web")]
-    [string]$Role
+    [Parameter(Mandatory)]$Config,
+    [Parameter(Mandatory)][ValidateSet("runtime", "web")][string]$Role
   )
-  $needle = if ($Role -eq "runtime") { "apps\daemon\dist\runtime.js" } else { "apps\daemon\dist\index.js" }
-  $altNeedle = $needle.Replace("\", "/")
-  return @(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue | Where-Object {
-    $_.CommandLine -and ($_.CommandLine.Contains($needle) -or $_.CommandLine.Contains($altNeedle))
-  })
+  # Never match an unrelated Node process by a partial path or a stale PID.
+  $entry = if ($Role -eq "runtime") { "runtime.js" } else { "index.js" }
+  $entryPath = Join-Path $Config.RepoRoot "apps\daemon\dist\$entry"
+  $pattern = '\s"?' + [regex]::Escape($entryPath) + '"?\s+--codex-console-instance=' + $Config.Instance + '$'
+  Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object {
+    $_.CommandLine -match $pattern -and
+      (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid -eq $Config.OwnerSid
+  }
 }

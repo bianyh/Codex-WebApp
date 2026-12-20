@@ -2,11 +2,12 @@ import { createRequire } from "node:module";
 import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { connect as connectTls } from "node:tls";
 import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -132,6 +133,24 @@ it.skipIf(process.platform !== "linux" && process.platform !== "win32")("reattac
     socket.terminate();
     await stop(web,"SIGKILL");
     for (const [pid, child] of before) { process.kill(pid,0); process.kill(child,0); }
+    if (isWin) {
+      const keys = await readdir(path.join(dir, ".local", "state", "codex-console", "pipe-keys"));
+      const file = keys.find(name => name.endsWith("-api.key"));
+      expect(file).toBeDefined();
+      const peer = connectTls({
+        path: "\\\\.\\pipe\\" + file.slice(0, -4),
+        minVersion: "TLSv1.2", maxVersion: "TLSv1.2", ciphers: "PSK-AES256-GCM-SHA384",
+        pskCallback: () => ({ identity: "codex-web", psk: randomBytes(32) }),
+      });
+      let connected = false, exposed = false;
+      peer.on("data", () => { exposed = true; });
+      peer.on("secureConnect", () => { exposed = true; });
+      peer.on("connect", () => { connected = true; });
+      peer.on("error", () => {});
+      await new Promise(resolve => peer.once("close", resolve));
+      expect(connected).toBe(true);
+      expect(exposed).toBe(false);
+    }
     web = run("index");
     await eventually(health,data=>data.runtimeConnected && data.activeThreads===2 && data.pendingRequests===2 && data.queuedTurns===1);
     expect([await pids("api"),await pids("official")]).toEqual(before);

@@ -13,13 +13,19 @@ function Stop-RoleProcesses {
   param(
     [Parameter(Mandatory)][ValidateSet("runtime", "web")][string]$Role
   )
-  $procs = Get-CodexConsoleProcesses -Role $Role
+  $taskName = "CodexConsole$Role-$($cfg.Instance)"
+  $task = Get-ScheduledTask -TaskName $taskName -TaskPath "\" -ErrorAction SilentlyContinue
+  if ($task -and $task.State -eq "Running") { Stop-ScheduledTask -InputObject $task }
+  $procs = @(Get-CodexConsoleProcesses -Config $cfg -Role $Role)
   if ($procs.Count -eq 0) {
     Write-Output "codex-console $Role is not running."
   } else {
     foreach ($p in $procs) {
       Write-Output "Stopping codex-console $Role (PID: $($p.ProcessId))..."
-      & taskkill.exe /PID $p.ProcessId /T /F 2>$null | Out-Null
+      & "$env:SystemRoot\System32\taskkill.exe" /PID $p.ProcessId /T /F | Out-Null
+      if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue)) {
+        throw "Failed to stop codex-console $Role"
+      }
     }
   }
   $pidFile = Join-Path $cfg.LogDir "$Role.pid"

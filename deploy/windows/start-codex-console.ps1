@@ -9,6 +9,9 @@ param(
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "load-environment.ps1")
 
+if ($Foreground -and -not ($WebOnly -or $RuntimeOnly)) {
+  throw "Foreground mode requires -WebOnly or -RuntimeOnly."
+}
 if ($RuntimeOnly -and $WebOnly) {
   throw "Cannot combine -RuntimeOnly and -WebOnly."
 }
@@ -33,7 +36,8 @@ function Start-RoleProcess {
     [Parameter(Mandatory)][string]$EntryPath
   )
 
-  $existing = Get-CodexConsoleProcesses -Role $Role
+  $marker = "--codex-console-instance=$($cfg.Instance)"
+  $existing = @(Get-CodexConsoleProcesses -Config $cfg -Role $Role)
   if ($existing.Count -gt 0) {
     Write-Output "codex-console $Role is already running (PID: $($existing[0].ProcessId))."
     return
@@ -43,7 +47,7 @@ function Start-RoleProcess {
     Write-Output "Starting codex-console $Role in foreground..."
     Push-Location $cfg.RepoRoot
     try {
-      & $cfg.NodeExe $EntryPath
+      & $cfg.NodeExe $EntryPath $marker
       exit $LASTEXITCODE
     } finally {
       Pop-Location
@@ -54,7 +58,7 @@ function Start-RoleProcess {
   $errLog = Join-Path $cfg.LogDir "$Role.err.log"
   $proc = Start-Process `
     -FilePath $cfg.NodeExe `
-    -ArgumentList @($EntryPath) `
+    -ArgumentList @(('"{0}"' -f $EntryPath), $marker) `
     -WorkingDirectory $cfg.RepoRoot `
     -WindowStyle Hidden `
     -RedirectStandardOutput $outLog `

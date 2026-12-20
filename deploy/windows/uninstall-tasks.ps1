@@ -1,17 +1,20 @@
 [CmdletBinding()]
 param(
-  [switch]$KeepRunning
+  [switch]$KeepRunning,
+  [string]$EnvironmentFile = (Join-Path $HOME ".config\codex-console\environment")
 )
 
 $ErrorActionPreference = "Stop"
 
-foreach ($name in @("CodexConsoleWeb", "CodexConsoleRuntime")) {
-  $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+. (Join-Path $PSScriptRoot "load-environment.ps1")
+$cfg = Import-CodexConsoleEnvironment -EnvironmentFile $EnvironmentFile
+foreach ($name in @("CodexConsoleWeb-$($cfg.Instance)", "CodexConsoleRuntime-$($cfg.Instance)")) {
+  $task = Get-ScheduledTask -TaskName $name -TaskPath "\" -ErrorAction SilentlyContinue
   if ($task) {
     if (-not $KeepRunning) {
-      Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+      Stop-ScheduledTask -InputObject $task -ErrorAction SilentlyContinue
     }
-    Unregister-ScheduledTask -TaskName $name -Confirm:$false
+    Unregister-ScheduledTask -InputObject $task -Confirm:$false
     Write-Output "Removed Scheduled Task: $name"
   } else {
     Write-Output "Scheduled Task not found: $name"
@@ -19,5 +22,5 @@ foreach ($name in @("CodexConsoleWeb", "CodexConsoleRuntime")) {
 }
 
 if (-not $KeepRunning) {
-  & (Join-Path $PSScriptRoot "stop-codex-console.ps1") -IncludeRuntime
+  & (Join-Path $PSScriptRoot "stop-codex-console.ps1") -IncludeRuntime -EnvironmentFile $EnvironmentFile
 }
