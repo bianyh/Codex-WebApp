@@ -174,7 +174,8 @@ describe("agy ACP bridge helpers", () => {
     let bridgeRef: AgyAcpBridge | null = null;
 
     const bridge = new AgyAcpBridge({
-      agyCommand: mockScript,
+      agyCommand: process.execPath,
+      acpArgs: [mockScript],
       dataDir: path.join(dir, "data"),
       writeClient(msg) {
         emitted.push(msg);
