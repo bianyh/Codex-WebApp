@@ -4,7 +4,6 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { artifactFingerprint, validateBuildManifest } from "./build-manifest.mjs";
-import { resolveCommandForSpawn } from "./spawn-command.mjs";
 
 export function isIdleHealth(response) {
   const state = response?.data;
@@ -32,13 +31,8 @@ export async function prepareRelease(buildDir, release, repo) {
 }
 
 async function run(command, args) {
-  const spec = resolveCommandForSpawn(command, args);
   return new Promise((resolve, reject) => {
-    const child = spawn(spec.command, spec.args, {
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
-    });
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     child.stdout.on("data", (chunk) => { output += chunk; });
     child.stderr.on("data", (chunk) => { output += chunk; });
@@ -70,6 +64,7 @@ export async function validateCodexCommand(command, expectedVersion) {
 }
 
 async function deploy() {
+  if (process.platform !== "linux") throw new Error("This deployment requires Linux systemd. On Windows use deploy/windows/.");
   const repo = await realpath(process.cwd());
   if (!process.env.CODEX_CONSOLE_BUILD_DIR) throw new Error("Set CODEX_CONSOLE_BUILD_DIR to a validated staged build outside the checkout");
   const buildDir = await realpath(process.env.CODEX_CONSOLE_BUILD_DIR);

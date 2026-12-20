@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { resolveCommandForSpawn } from "./spawn-command.mjs";
+import { resolveCommandForSpawn } from "../apps/daemon/src/spawnCommand.mjs";
 
 const output = path.resolve("generated/codex");
 await mkdir(path.dirname(output), { recursive: true });
@@ -14,7 +14,6 @@ function run(args) {
     const child = spawn(spec.command, spec.args, {
       stdio: "inherit",
       windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
     });
     child.on("error", reject);
     child.on("exit", (code) => code === 0 ? resolve() : reject(new Error(`codex exited with ${code}`)));
@@ -28,7 +27,6 @@ try {
     const spec = resolveCommandForSpawn(command, ["--version"]);
     const child = spawn(spec.command, spec.args, {
       windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
     });
     let value = "";
     child.stdout.on("data", (chunk) => { value += chunk; });

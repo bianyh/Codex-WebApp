@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import argon2 from "argon2";
 import { WebSocket } from "ws";
-import { resolveCommandForSpawn } from "./spawn-command.mjs";
+import { resolveCommandForSpawn } from "../apps/daemon/src/spawnCommand.mjs";
 
 // Keep the local mock independent of a running dual-profile daemon.
 delete process.env.CODEX_OFFICIAL_PROXY_URL;
@@ -53,7 +53,6 @@ const child = spawn(codexSpec.command, codexSpec.args, {
   env: smokeEnv,
   stdio: ["pipe", "pipe", "pipe"],
   windowsHide: true,
-  windowsVerbatimArguments: codexSpec.windowsVerbatimArguments,
 });
 const pending = new Map();
 const notifications = [];

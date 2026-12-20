@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 function isRegularFile(filename) {
@@ -11,7 +11,8 @@ function isRegularFile(filename) {
 
 function resolveNpmCmdShim(cmdPath) {
   try {
-    const content = readFileSync(cmdPath, "utf8").slice(0, 8192);
+    if (statSync(cmdPath).size > 8192) return null;
+    const content = readFileSync(cmdPath, "utf8");
     const match = content.match(/"%(?:dp0%|~dp0)(?:\\)?([^"\r\n]+?\.(?:m|c)?js)"/i);
     if (!match?.[1]) return null;
     const relative = match[1].replace(/^\\+/, "");
@@ -20,12 +21,6 @@ function resolveNpmCmdShim(cmdPath) {
   } catch {
     return null;
   }
-}
-
-function quoteCmdArgument(value) {
-  if (!value) return '""';
-  const escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
-  return /[\s"&|<>^()%!]/.test(value) ? `"${escaped}"` : escaped;
 }
 
 function findWindowsExecutable(command, env) {
@@ -47,25 +42,28 @@ function findWindowsExecutable(command, env) {
     }
     return null;
   };
-  if (hasPathPart) return probe(command);
+  if (hasPathPart) return probe(path.resolve(command));
   const pathValue = env.PATH ?? env.Path ?? "";
   for (const rawDir of pathValue.split(";")) {
     const dir = rawDir.trim().replace(/^"(.*)"$/, "$1");
-    if (!dir) continue;
+    if (!path.isAbsolute(dir)) continue;
     const found = probe(path.join(dir, command));
     if (found) return found;
   }
   return null;
 }
 
+// Used by both the compiled daemon and scripts that run before the build.
+/**
+ * @param {string} command
+ * @param {string[]} args
+ * @param {NodeJS.ProcessEnv} env
+ */
 export function resolveCommandForSpawn(command, args, env = process.env) {
   if (process.platform !== "win32") return { command, args };
-  const directExt = path.win32.extname(command).toLowerCase();
-  if ((directExt === ".js" || directExt === ".mjs" || directExt === ".cjs") && existsSync(command)) {
-    return { command: process.execPath, args: [command, ...args] };
-  }
+  // Resolve against the configured PATH, never the selected project directory.
   const resolved = findWindowsExecutable(command, env);
-  if (!resolved) return { command, args };
+  if (!resolved) throw Object.assign(new Error("Windows executable not found: " + command), { code: "ENOENT" });
   const resolvedExt = path.win32.extname(resolved).toLowerCase();
   if (resolvedExt === ".js" || resolvedExt === ".mjs" || resolvedExt === ".cjs") {
     return { command: process.execPath, args: [resolved, ...args] };
@@ -73,12 +71,8 @@ export function resolveCommandForSpawn(command, args, env = process.env) {
   if (resolvedExt === ".cmd" || resolvedExt === ".bat") {
     const shimTarget = resolveNpmCmdShim(resolved);
     if (shimTarget) return { command: process.execPath, args: [shimTarget, ...args] };
-    const line = [quoteCmdArgument(resolved), ...args.map(quoteCmdArgument)].join(" ");
-    return {
-      command: env.ComSpec ?? env.COMSPEC ?? "cmd.exe",
-      args: ["/d", "/s", "/c", `"${line}"`],
-      windowsVerbatimArguments: true,
-    };
+    // Batch expansion can reinterpret filenames and quoted Codex settings.
+    throw new Error("Use a native executable or an npm JavaScript shim: " + command);
   }
   return { command: resolved, args };
 }

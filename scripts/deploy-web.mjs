@@ -64,6 +64,7 @@ export async function publishWeb(buildDir, release) {
 }
 
 async function deploy() {
+  if (process.platform !== "linux") throw new Error("This deployment requires Linux systemd. On Windows use deploy/windows/.");
   const repo = await realpath(process.cwd());
   if (!process.env.CODEX_CONSOLE_BUILD_DIR) throw new Error("Set a validated staged CODEX_CONSOLE_BUILD_DIR");
   const build = await realpath(process.env.CODEX_CONSOLE_BUILD_DIR);

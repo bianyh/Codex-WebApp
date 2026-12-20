@@ -34,6 +34,13 @@ describe("workspace shell commands", () => {
     }
   });
 
+  it.skipIf(!isWindows)("keeps cmd.exe quotes and shell operators intact", async () => {
+    const result = await runWorkspaceCommand({ shell: "cmd.exe", cwd: os.tmpdir(), command: 'echo "a b" && echo ok' });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('"a b"');
+    expect(result.stdout).toContain("ok");
+  });
+
   it("stops a running process group through AbortSignal", async () => {
     const cwd = await mkdtemp(path.join(os.tmpdir(), "codex-console-shell-"));
     try {

@@ -1,9 +1,8 @@
 import path from "node:path";
 import { realpath, stat } from "node:fs/promises";
-import { isWindows } from "./platform.js";
 
 export async function resolveServerPath(value: string, baseDirectory: string): Promise<string> {
-  const normalized = isWindows && /^[A-Za-z]:$/.test(value.trim()) ? `${value.trim()}\\` : value;
+  const normalized = process.platform === "win32" && /^[A-Za-z]:$/.test(value.trim()) ? `${value.trim()}\\` : value;
   const candidate = path.isAbsolute(normalized) ? normalized : path.resolve(baseDirectory, normalized);
   return realpath(candidate);
 }

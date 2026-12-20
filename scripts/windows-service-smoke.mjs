@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -18,6 +18,7 @@ for (const name of Object.keys(env)) {
 async function instance(name) {
   const dir = path.join(root, name);
   const file = dir + ".env";
+  await mkdir(path.join(dir, "codex"), { recursive: true });
   const server = createServer().listen(0, "127.0.0.1");
   await once(server, "listening");
   const port = server.address().port;
@@ -35,10 +36,15 @@ async function instance(name) {
   ], { env, stdio: "inherit", timeout: 30000 });
   const address = "http://127.0.0.1:" + port + "/api/healthz";
   const check = async () => {
-    for (let i = 0; i < 60; i++) {
+    const deadline = Date.now() + 25000;
+    while (Date.now() < deadline) {
       const health = await fetch(address, { signal: AbortSignal.timeout(1500) }).then(r => r.json()).catch(() => null);
       if (health?.data?.runtimeConnected && health.data.appServer === "ready") return;
       await sleep(250);
+    }
+    for (const role of ["web", "runtime"]) {
+      const stderr = await readFile(path.join(dir, "logs", role + ".err.log"), "utf8").catch(() => "");
+      console.error(role, stderr.match(/(?:Error|WARN|ERROR)[^\n]*/g)?.slice(-3).map(s => s.slice(0, 180)) ?? "no errors");
     }
     throw new Error(name + " did not connect to its Codex runtime");
   };

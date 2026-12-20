@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { isWindows, shellSpawnArgs, terminateProcessTree } from "./platform.js";
+import { isWindows, resolveCommandForSpawn, shellSpawnArgs, terminateProcessTree } from "./platform.js";
 
 const maxOutputBytes = 1024 * 1024;
 const commandTimeoutMs = 10 * 60_000;
@@ -42,7 +42,12 @@ export function runWorkspaceCommand(input: {
     let killTimer: NodeJS.Timeout | undefined;
     let settled = false;
 
-    const child = spawn(input.shell, shellSpawnArgs(input.shell, command), {
+    const args = shellSpawnArgs(input.shell, command);
+    const spec = resolveCommandForSpawn(input.shell, args);
+    const cmd = isWindows && args[0] === "/d";
+    if (cmd) spec.args[3] = '"' + command + '"';
+    const child = spawn(spec.command, spec.args, {
+      windowsVerbatimArguments: cmd,
       cwd: input.cwd,
       detached: !isWindows,
       windowsHide: true,

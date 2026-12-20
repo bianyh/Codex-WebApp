@@ -56,7 +56,6 @@ function convertOffice(command: string, args: string[], directory: string): Prom
       cwd: directory,
       detached: !isWindows,
       windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
       stdio: "ignore",
       env,
     });

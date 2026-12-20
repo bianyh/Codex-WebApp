@@ -24,10 +24,11 @@ describe("platform helpers", () => {
   });
 
   it("builds shell invocation arguments per shell family", () => {
+    expect(shellSpawnArgs("/opt/pwsh", "echo hi", "linux")).toEqual(["-c", "echo hi"]);
     expect(shellSpawnArgs("/bin/bash", "echo hi")).toEqual(["-c", "echo hi"]);
     expect(shellSpawnArgs("C:\\Program Files\\Git\\bin\\bash.exe", "echo hi")).toEqual(["-c", "echo hi"]);
-    expect(shellSpawnArgs("cmd.exe", "echo hi")).toEqual(["/d", "/s", "/c", "echo hi"]);
-    const psArgs = shellSpawnArgs("powershell.exe", "Write-Output hi");
+    expect(shellSpawnArgs("cmd.exe", "echo hi", "win32")).toEqual(["/d", "/s", "/c", "echo hi"]);
+    const psArgs = shellSpawnArgs("powershell.exe", "Write-Output hi", "win32");
     expect(psArgs.slice(0, 3)).toEqual(["-NoLogo", "-NoProfile", "-Command"]);
     expect(psArgs[3]).toContain("UTF8");
     expect(psArgs[3]).toContain("Write-Output hi");
@@ -79,6 +80,8 @@ describe("platform helpers", () => {
         args: [scriptPath, "app-server", "--listen", "stdio://"],
       });
 
+      await writeFile(cmdPath, "@echo off\r\ncustom.exe %*\r\n");
+      expect(() => resolveCommandForSpawn(cmdPath, ["a&b"])).toThrow("native executable");
       const fromMjs = resolveCommandForSpawn(scriptPath, ["--version"]);
       expect(fromMjs).toEqual({
         command: process.execPath,

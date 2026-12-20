@@ -375,7 +375,6 @@ export class CodexProcess {
         cwd: config.codexCwd,
         env,
         windowsHide: true,
-        windowsVerbatimArguments: spec.windowsVerbatimArguments,
       });
       this.child = child;
       const reader = new CodexJsonlReader(
