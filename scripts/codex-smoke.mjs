@@ -27,6 +27,12 @@ delete process.env.CODEX_SQLITE_HOME;
 const root = await realpath(await mkdtemp(path.join(tmpdir(), "codex-console-smoke-")));
 const home = path.join(root, "codex");
 await mkdir(home);
+// Other threads can make background requests (for example after a goal
+// update). Gate only the turn under test and track its actual response ID.
+const survivorText = "Continue across Web crash " + randomUUID();
+const releaseReply = Promise.withResolvers();
+let survivorRequests = 0;
+let survivorReply;
 let requests = 0;
 let nextProviderDelay = 0;
 let lastProviderBody = "";
@@ -35,8 +41,14 @@ const provider = createServer(async (request, response) => {
     response.writeHead(404).end();
     return;
   }
-  lastProviderBody = "";
-  for await (const chunk of request) lastProviderBody += chunk;
+  let body = "";
+  for await (const chunk of request) body += chunk;
+  lastProviderBody = body;
+  const survivor = body.includes(survivorText);
+  if (survivor) {
+    survivorRequests++;
+    await releaseReply.promise;
+  }
   const providerDelay = nextProviderDelay; nextProviderDelay = 0;
   if (providerDelay) await new Promise((resolve) => setTimeout(resolve, providerDelay));
   requests += 1;
@@ -52,6 +64,7 @@ const provider = createServer(async (request, response) => {
   event("response.output_item.done", { output_index: 0, item: message });
   event("response.completed", { response: { id, status: "completed", output: [message], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } });
   response.end();
+  if (survivor) survivorReply = message.content[0].text;
 });
 await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
 const providerPort = provider.address().port;
@@ -301,7 +314,7 @@ requires_openai_auth = false
   controlSocket.on("message", (raw) => controlEvents.push(JSON.parse(String(raw))));
   await new Promise((resolve, reject) => { controlSocket.once("open", resolve); controlSocket.once("error", reject); });
   controlSocket.send(JSON.stringify({ type: "subscribe_thread", threadId: controlId }));
-  const until = async (predicate, label) => { for (let attempt = 0; attempt < 400; attempt += 1) { const result = predicate(); if (result) return result; await new Promise((resolve) => setTimeout(resolve, 50)); } throw new Error(`Timeout: ${label}`); };
+  const until = async (predicate, label) => { for (let attempt = 0; attempt < 400; attempt += 1) { const result = await predicate(); if (result) return result; await new Promise((resolve) => setTimeout(resolve, 50)); } throw new Error(`Timeout: ${label}`); };
   await until(() => controlEvents.some((event) => event.type === "thread_snapshot"), "subscription");
   const permissionsUrl = `/api/threads/${controlId}/permissions`;
   const changePermissions = (body, headers) => fetch(base + permissionsUrl, {
@@ -456,25 +469,29 @@ requires_openai_auth = false
   const survivor = await http("/api/threads", "POST", { cwd: root, model: "smoke-model", approvalPolicy: "never", sandbox: "read-only" });
   const live = new WebSocket(`${base.replace("http", "ws")}/ws`, { headers: { cookie, origin: base } });
   await new Promise((resolve, reject) => { live.once("message", resolve); live.once("error", reject); });
-  const before = requests;
-  nextProviderDelay = 1500;
-  live.send(JSON.stringify({ type: "start_turn", threadId: survivor.thread.id, text: "Continue across Web crash" }));
-  await until(() => lastProviderBody.includes("Continue across Web crash"), "request sent to local provider");
+  live.send(JSON.stringify({ type: "start_turn", threadId: survivor.thread.id, text: survivorText }));
+  await until(() => survivorRequests > 0, "request sent to local provider");
   const webExited = new Promise(resolve => daemon.once("exit", resolve));
   daemon.kill("SIGKILL");
   await webExited;
-  await until(() => requests > before, "local response delivered during Web outage");
+  releaseReply.resolve();
+  await until(() => survivorReply, "local response delivered during Web outage");
   await new Promise(resolve => setTimeout(resolve, 500));
   await startWeb();
-  const restored = await http("/api/threads/" + survivor.thread.id);
-  assert.ok(restored.items.some(item => item.kind === "agent" && item.text === "Smoke reply " + (before + 1)));
-  assert.equal(requests, before + 1);
+  const replies = await until(async () => {
+    const restored = await http("/api/threads/" + survivor.thread.id);
+    const answers = restored.items.filter(item => item.kind === "agent" && item.text === survivorReply);
+    return answers.length && answers;
+  }, "restored answer");
+  assert.equal(replies.length, 1);
+  assert.equal(survivorRequests, 1);
   console.log("Real Codex completed its turn while Web was down and restored the answer exactly once");
 } catch (error) {
   console.error(error.stack);
   if (stderr) console.error(stderr.slice(-2000));
   process.exitCode = 1;
 } finally {
+  releaseReply.resolve();
   for (const waiter of pending.values()) clearTimeout(waiter.timer);
   if (adapter) await adapter.stop();
   await stopTestProcess(daemon);
