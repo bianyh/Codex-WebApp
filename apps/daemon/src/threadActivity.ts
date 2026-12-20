@@ -82,9 +82,18 @@ export class ThreadActivityTracker {
     private readonly externalOwner: (
       rolloutPath?: string,
     ) => Promise<ExternalOwner | null>,
+    private readonly runtimeTurn?: (threadId: string) => string | undefined,
   ) {}
 
   async inspect(thread: ThreadSummary): Promise<ThreadActivity> {
+    // An attached runtime may have continued while Web was offline. Its
+    // current turn takes precedence over stale rollout tails and list status.
+    const activeTurnId = this.runtimeTurn?.(thread.id);
+    if (activeTurnId) return {
+      threadId: thread.id, activeTurnId, canInterrupt: true, activitySource: "console",
+      status: isTurnActiveStatus(thread.status) ? thread.status : "running",
+      observedAt: new Date().toISOString(),
+    };
     const consoleOwned = this.ownsTurn(thread.id, thread.activeTurnId);
     const fallbackStatus =
       isTurnActiveStatus(thread.status) && !consoleOwned ? "idle" : thread.status;

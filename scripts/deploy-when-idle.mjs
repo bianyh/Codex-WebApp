@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmod, cp, mkdir, readFile, realpath, rename, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,7 +7,7 @@ import { artifactFingerprint, validateBuildManifest } from "./build-manifest.mjs
 
 export function isIdleHealth(response) {
   const state = response?.data;
-  return response?.ok === true && state?.ok === true && state.appServer === "ready" && state.activeThreads === 0 &&
+  return response?.ok === true && state?.ok === true && state.appServer === "ready" && state.runtimeConnected !== false && state.activeThreads === 0 &&
     [state.activeCommands, state.activeUploads, state.activeVideoConversions, state.queuedTurns, state.pendingRequests, state.turnOperations].every((count) => count === undefined || count === 0);
 }
 
@@ -68,10 +68,11 @@ async function deploy() {
   if (!process.env.CODEX_CONSOLE_BUILD_DIR) throw new Error("Set CODEX_CONSOLE_BUILD_DIR to a validated staged build outside the checkout");
   const buildDir = await realpath(process.env.CODEX_CONSOLE_BUILD_DIR);
   if (buildDir === repo || buildDir.startsWith(`${repo}${path.sep}`)) throw new Error("Build directory must be outside the checkout");
-  for (const filename of ["apps/daemon/dist/index.js", "dist/web/index.html"]) {
+  for (const filename of ["apps/daemon/dist/index.js", "apps/daemon/dist/runtime.js", "dist/web/index.html"]) {
     if (!(await stat(path.join(buildDir, filename))).isFile()) throw new Error(`Missing staged artifact: ${filename}`);
   }
   const service = "codex-console.service";
+  const runtime = "codex-console-runtime.service";
   const stateDir = path.join(homedir(), ".local/state/codex-console/deployment");
   const configDir = path.join(homedir(), ".config/codex-console");
   const unitPath = path.join(homedir(), ".config/systemd/user", service);
@@ -86,6 +87,14 @@ async function deploy() {
   const unitTemplate = await readFile(path.join(repo, "deploy/codex-console.service"), "utf8");
   const environment = await readFile(environmentPath, "utf8");
   const originalUnit = await readFile(unitPath, "utf8");
+  const runtimePath = path.join(path.dirname(unitPath), runtime);
+  const runtimeTemplate = await readFile(path.join(repo, "deploy", runtime), "utf8");
+  const readRuntime = () => readFile(runtimePath, "utf8").catch(error => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  const originalRuntime = await readRuntime();
+  const wasEnabled = await run("systemctl", ["--user", "is-enabled", runtime]).then(() => true, () => false);
   const requestedCommand = process.env.CODEX_CONSOLE_DEPLOY_CODEX_COMMAND;
   const codexCommand = requestedCommand ? await validateCodexCommand(requestedCommand, process.env.CODEX_CONSOLE_EXPECTED_VERSION) : undefined;
   const configuredPort = environment.match(/^CODEX_CONSOLE_PORT=(\d+)$/m)?.[1] ?? "8787";
@@ -113,16 +122,17 @@ async function deploy() {
     } });
   } while (!isIdleHealth(await readHealth().catch(() => undefined)));
   if (!(await run("systemctl", ["--user", "is-active", service])).includes("active")) throw new Error("Service is not active; refusing automatic replacement");
-  if (await readFile(environmentPath, "utf8") !== environment || await readFile(unitPath, "utf8") !== originalUnit) throw new Error("Service configuration changed while waiting; schedule a new deployment to preserve it");
+  if (await readFile(environmentPath, "utf8") !== environment || await readFile(unitPath, "utf8") !== originalUnit || await readRuntime() !== originalRuntime) throw new Error("Service configuration changed while waiting; schedule a new deployment to preserve it");
   if (codexCommand) await validateCodexCommand(codexCommand, process.env.CODEX_CONSOLE_EXPECTED_VERSION);
   await mkdir(path.join(stateDir, "backups"), { recursive: true, mode: 0o700 });
   await writeFile(path.join(stateDir, "backups", `${suffix}.environment`), environment, { mode: 0o600 });
   await writeFile(path.join(stateDir, "backups", `${suffix}.service`), originalUnit, { mode: 0o600 });
+  if (originalRuntime !== null) await writeFile(path.join(stateDir, "backups", `${suffix}.runtime.service`), originalRuntime, { mode: 0o600 });
   const mounts = [repo, await realpath(path.join(release, "node_modules"))].map((dir) => {
     if (/[\r\n]/.test(dir)) throw new Error("Invalid service path");
     return '"' + dir.replaceAll("%", "%%").replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
   });
-  const unit = unitTemplate.replace("[Unit]\n", `[Unit]\nRequiresMountsFor=${mounts.join(" ")}\n`);
+  const withMounts = template => template.replace("[Unit]\n", `[Unit]\nRequiresMountsFor=${mounts.join(" ")}\n`);
   const installFile = async (filename, content) => {
     const temporary = `${filename}.${suffix}.tmp`;
     await writeFile(temporary, content, { mode: 0o600 });
@@ -139,6 +149,7 @@ async function deploy() {
       try {
         const health = await readHealth();
         if (health.ok && health.data?.appServer === "ready" && (!expectedRevision || health.data.buildRevision === expectedRevision)) {
+          if (expectedRevision && (!health.data.runtimeConnected || health.data.runtimeRevision !== expectedRevision)) throw new Error("Runtime has not attached to the new release");
           if (expectedRevision && process.env.CODEX_CONSOLE_EXPECTED_VERSION && health.data.codexVersion !== process.env.CODEX_CONSOLE_EXPECTED_VERSION) throw new Error("Unexpected Codex version");
           if (expectedRevision && checkOfficial && (health.data.officialAppServer !== "ready" || health.data.officialCodexVersion !== health.data.codexVersion)) throw new Error("Official app-server is not ready");
           return health.data;
@@ -148,26 +159,40 @@ async function deploy() {
     }
     throw new Error("Deployment health verification timed out");
   };
+  // Full upgrades replace both units only after the idle gate. A normal Web
+  // restart never stops the runtime. On first migration stop the legacy owner
+  // before starting its replacement so the two never contend for the profiles.
+  if (!isIdleHealth(await readHealth())) throw new Error("Activity changed before deployment");
+  await run("systemctl", ["--user", "stop", service]);
   try {
     await switchRelease(release);
-    await installFile(unitPath, unit);
+    await installFile(unitPath, withMounts(unitTemplate));
+    await installFile(runtimePath, withMounts(runtimeTemplate));
     await installFile(environmentPath, updatedEnvironment);
     await run("systemctl", ["--user", "daemon-reload"]);
-    await run("systemctl", ["--user", "enable", service]);
-    await run("systemctl", ["--user", "restart", service]);
+    await run("systemctl", ["--user", "enable", runtime, service]);
+    await run("systemctl", ["--user", "restart", runtime]);
+    await run("systemctl", ["--user", "start", service]);
     const health = await verify(revision);
     if (!(await readRoot())) throw new Error("Web page health check failed");
     await run("systemctl", ["--user", "is-enabled", service]);
+    await run("systemctl", ["--user", "is-enabled", runtime]);
     const result = { status: "deployed", revision, codexVersion: health.codexVersion, officialAppServer: health.officialAppServer, release, completedAt: new Date().toISOString() };
     await writeFile(path.join(stateDir, "result.json"), JSON.stringify(result, null, 2) + "\n", { mode: 0o600 });
     log(`Deployment verified: ${revision}; Codex ${health.codexVersion}`);
   } catch (error) {
     log("Deployment failed; restoring the previous service configuration");
+    await run("systemctl", ["--user", "stop", service]);
+    await run("systemctl", ["--user", "stop", runtime]).catch(() => {});
+    if (!wasEnabled) await run("systemctl", ["--user", "disable", runtime]).catch(() => {});
+    if (originalRuntime !== null) await installFile(runtimePath, originalRuntime);
+    else await rm(runtimePath, { force: true });
     if (previous) await switchRelease(previous);
     await installFile(unitPath, originalUnit);
     await installFile(environmentPath, environment);
     await run("systemctl", ["--user", "daemon-reload"]);
-    await run("systemctl", ["--user", "restart", service]);
+    if (originalRuntime !== null) await run("systemctl", ["--user", "start", runtime]);
+    await run("systemctl", ["--user", "start", service]);
     await verify();
     await writeFile(path.join(stateDir, "result.json"), JSON.stringify({ status: "rolled_back", revision, completedAt: new Date().toISOString() }, null, 2) + "\n", { mode: 0o600 });
     throw error;

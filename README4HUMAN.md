@@ -6,13 +6,16 @@ This document contains the manual installation, configuration, deployment, secur
 
 ## Overview
 
-Codex WebApp is a self-hosted mobile console. Codex runs on the local machine, while a phone or desktop browser connects to the local `codex-console` daemon. The daemon starts the official `codex app-server` over stdio and does not expose the app-server directly to the network.
+Codex WebApp is a self-hosted mobile console. Codex runs on the local machine, while a phone or desktop browser connects to the local `codex-console` daemon. A separate runtime owns the official `codex app-server` processes and communicates with Web over private Unix sockets.
 
 ```text
 Phone / desktop browser
               | HTTP + WebSocket
               v
-codex-console daemon
+codex-console Web
+          | private Unix sockets
+          v
+codex-console-runtime
               | stdin/stdout JSONL
               v
 official codex app-server -> local projects and tools
@@ -121,7 +124,7 @@ The daemon canonicalizes selected paths and verifies their type, but it does not
 
 ## Background Service on Linux
 
-The repository includes `deploy/codex-console.service`, a reusable user-level systemd template. It assumes the checkout is `~/Codex-WebApp` and that `node` and `codex` are in `PATH`. For any other installation, keep machine-specific values outside Git in `~/.config/codex-console/environment`:
+The Web and runtime templates in `deploy/` assume the checkout is `~/Codex-WebApp` and that `node` and `codex` are in `PATH`. For any other installation, keep machine-specific values outside Git in `~/.config/codex-console/environment`:
 
 ```bash
 mkdir -p ~/.config/codex-console
@@ -131,20 +134,19 @@ chmod 600 ~/.config/codex-console/environment
 
 At minimum, set `CODEX_CONSOLE_REPO`, `CODEX_NODE`, `CODEX_CWD`, and `CODEX_COMMAND` to values valid on the machine. Set `CODEX_CONSOLE_HOST=0.0.0.0` only when phone access is needed.
 
-Install and start the service:
+For a new installation, install and start both services. For a running installation, use the idle deployment procedure in [CODEX_SETUP.md](docs/CODEX_SETUP.md) so the old owner releases both profiles before migration.
 
 ```bash
 mkdir -p ~/.config/systemd/user
-install -m 600 "$PWD/deploy/codex-console.service" \
-  ~/.config/systemd/user/codex-console.service
+install -m 600 "$PWD"/deploy/codex-console{,-runtime}.service ~/.config/systemd/user/
 systemctl --user daemon-reload
-systemctl --user enable --now codex-console.service
+systemctl --user enable --now codex-console-runtime.service codex-console.service
 ```
 
 Useful commands:
 
 ```bash
-systemctl --user status codex-console.service
+systemctl --user status codex-console-runtime.service codex-console.service
 journalctl --user -u codex-console.service -f
 systemctl --user stop codex-console.service
 systemctl --user restart codex-console.service
@@ -156,11 +158,13 @@ The service uses `Restart=always`. Authentication state is normally stored in `~
 loginctl enable-linger "$USER"
 ```
 
-Restarting the service terminates the app-server Turn owned by that daemon. Wait for important work to finish or interrupt it from the UI before restarting. The same caution applies when another local Codex CLI is running an important Turn.
+Restarting only `codex-console.service` leaves Codex and its tools running. Web reconnects to `codex-console-runtime.service`, restores approvals and dispatches waiting instructions once their thread is idle. Direct shell commands and uploads belong to Web and can be interrupted. Check that `/api/healthz` reports `runtimeConnected: true` before relying on a new installation.
+
+Wait until all tasks and pending requests finish before stopping or upgrading the runtime. Stopping it interrupts active Codex work and clears in-memory queues. Both services use the same environment file. In standalone Linux runs, `npm run start` launches or reuses a detached runtime in the data directory. For manual supervision set the same private `CODEX_CONSOLE_RUNTIME_DIR` for both processes and start `node apps/daemon/dist/runtime.js` before Web. Only one Web instance should attach to a given runtime.
 
 The external Turn detector reads rollout links through `/proc/<pid>/fd` for the same user. Do not add systemd options such as `PrivateTmp=true` or `ProtectSystem=true`, which create an isolated mount namespace and break that detection.
 
-Copy the unit into the user configuration directory: do not symlink it to a repository on a late-mounted disk. For a checkout on a separate mount, add a machine-local `RequiresMountsFor=/actual/repository/path` dependency to `[Unit]`. The template waits for the configured Node executable and built daemon before starting.
+Copy both units into the user configuration directory: do not symlink it to a repository on a late-mounted disk. For a checkout on a separate mount, add a machine-local `RequiresMountsFor=/actual/repository/path` dependency to `[Unit]`. The template waits for the configured Node executable and built daemon before starting.
 
 ## Security
 
@@ -203,7 +207,7 @@ npm test
 CODEX_CONSOLE_BUILD_DIR="$build_dir" npm run test:e2e
 ```
 
-After validation, run `CODEX_CONSOLE_BUILD_DIR="$build_dir" npm run deploy:when-idle` through a separate user `systemd-run` service so it survives your Codex turn or SSH session ending. It stages a versioned release, waits for six consecutive idle checks five seconds apart, installs the user unit as a real file, preserves the existing environment, and restarts and health-checks the service. Failed health checks restore the prior configuration. Set `CODEX_CONSOLE_EXPECTED_VERSION` to require a particular running Codex version.
+After validation, run `CODEX_CONSOLE_BUILD_DIR="$build_dir" npm run deploy:when-idle` through a separate user `systemd-run` service so it survives your Codex turn or SSH session ending. It stages a versioned release, waits for six consecutive idle checks five seconds apart, installs both user units as real files, preserves the existing environment, and restarts and verifies both services. Failed health checks restore the prior configuration. Set `CODEX_CONSOLE_EXPECTED_VERSION` to require a particular running Codex version.
 
 Releases, configuration backups, and the final `result.json` are stored under `~/.local/state/codex-console/deployment`. The active release is selected with `current`. No API keys or plaintext passwords are written there. The new health endpoint checks active turns, commands, queued inputs, pending requests, and in-flight turn operations. When upgrading from an older daemon, only its available counters can be checked; avoid starting new commands during the idle window.
 
@@ -219,7 +223,7 @@ Goals in another CLI/app-server process are refreshed with read-only polling and
 
 ## Conversation controls and runtime visibility
 
-- **Queue**: the context panel shows pending console instructions, their model/settings and attachments. Edit text without discarding attachments, cancel entries, or move them up/down. This is the daemon's in-memory queue, not another CLI process's native queue; it is not persisted across restarts. Mutations serialize with delivery, and stale reorder requests are rejected.
+- **Queue**: the context panel shows pending console instructions, their model/settings and attachments. Edit text without discarding attachments, cancel entries, or move them up/down. The runtime keeps this queue in memory across Web restarts. Restarting the runtime clears it. Mutations serialize with delivery, and stale reorder requests are rejected.
 - **Next-turn execution settings**: click the compact settings button beside the model in the composer toolbar. A themed popover lets you select model-supported reasoning effort, service tier and native plan/execution mode without adding an extra composer row. The button summarizes overrides; reset returns to inherited Codex settings. Settings follow queued messages and normal resend. An instruction steering a running Turn does not change that Turn's settings. Custom providers may reject unsupported values. No API keys are configured in the browser.
 - **Usage**: cumulative thread tokens are separate from the last-turn context-pressure estimate. Cached input, reasoning output and model context capacity appear when Codex reports them. The panel also shows effective model, provider, effort, speed, mode, approval and sandbox settings, including model rerouting. Unknown values are explicitly unavailable. A confirmed context-compaction action is available only when the thread is idle, controlled locally and has no pending queue; it does not undo files.
 - **Thread actions**: the header's ellipsis button renames, forks or archives the selected conversation. Forking copies current history into a new thread, without rolling back files or changing the source thread. The drawer switches between recent and archived lists, supports server-side title search and loads further pages. Archived conversations remain archived when opened; restore them before sending messages.

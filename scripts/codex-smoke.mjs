@@ -52,6 +52,7 @@ let sequence = 0;
 let stderr = "";
 let adapter;
 let daemon;
+let runtime;
 child.stderr.on("data", (chunk) => { stderr += chunk; });
 createInterface({ input: child.stdout }).on("line", (line) => {
   const message = JSON.parse(line);
@@ -242,16 +243,27 @@ requires_openai_auth = false
   const port = portProbe.address().port;
   await new Promise((resolve) => portProbe.close(resolve));
   const repo = path.resolve(import.meta.dirname, "..");
-  daemon = spawn(process.execPath, ["--import", "tsx", "apps/daemon/src/index.ts"], { cwd: repo, env: { ...process.env, CODEX_CONSOLE_HOST: "127.0.0.1", CODEX_CONSOLE_PORT: String(port), CODEX_CONSOLE_DATA_DIR: dataDir, LOG_LEVEL: "silent" }, stdio: ["ignore", "ignore", "pipe"] });
-  let daemonError = "";
-  daemon.stderr.on("data", (chunk) => { daemonError += chunk; });
+  const env = {
+    ...process.env, CODEX_CONSOLE_HOST: "127.0.0.1", CODEX_CONSOLE_PORT: String(port),
+    CODEX_CONSOLE_DATA_DIR: dataDir, CODEX_CONSOLE_RUNTIME_DIR: path.join(root, "ipc"), LOG_LEVEL: "silent",
+  };
+  const startService = name => spawn(process.execPath, ["--import", "tsx", "apps/daemon/src/" + name + ".ts"], {
+    cwd: repo, env, stdio: ["ignore", "ignore", "ignore"],
+  });
+  runtime = startService("runtime");
   const base = `http://127.0.0.1:${port}`;
-  let ready = false;
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try { const health = await (await fetch(`${base}/api/healthz`)).json(); if (health.data?.appServer === "ready") { ready = true; break; } } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  assert.equal(ready, true, `Isolated daemon did not start: ${daemonError.slice(-1800)}`);
+  const startWeb = async () => {
+    daemon = startService("index");
+    for (let attempt = 0; attempt < 150; attempt += 1) {
+      try {
+        const health = await (await fetch(`${base}/api/healthz`)).json();
+        if (health.data?.runtimeConnected && health.data.appServer === "ready") return;
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("Isolated Web and runtime services did not connect");
+  };
+  await startWeb();
   const loggedIn = await fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ password }) });
   assert.equal(loggedIn.status, 200);
   const cookie = loggedIn.headers.get("set-cookie").split(";")[0];
@@ -422,6 +434,26 @@ requires_openai_auth = false
   assert.equal(finalGoalClear.status, 200);
   socket.close();
   console.log("Authenticated goal HTTP lifecycle and access control: passed");
+
+  // Kill only Web while the real CLI is waiting on our local model. Allow it
+  // to finish offline, then authenticate with the same cookie and read back.
+  const survivor = await http("/api/threads", "POST", { cwd: root, model: "smoke-model", approvalPolicy: "never", sandbox: "read-only" });
+  const live = new WebSocket(`${base.replace("http", "ws")}/ws`, { headers: { cookie, origin: base } });
+  await new Promise((resolve, reject) => { live.once("message", resolve); live.once("error", reject); });
+  const before = requests;
+  nextProviderDelay = 1500;
+  live.send(JSON.stringify({ type: "start_turn", threadId: survivor.thread.id, text: "Continue across Web crash" }));
+  await until(() => lastProviderBody.includes("Continue across Web crash"), "request sent to local provider");
+  const webExited = new Promise(resolve => daemon.once("exit", resolve));
+  daemon.kill("SIGKILL");
+  await webExited;
+  await until(() => requests > before, "local response delivered during Web outage");
+  await new Promise(resolve => setTimeout(resolve, 500));
+  await startWeb();
+  const restored = await http("/api/threads/" + survivor.thread.id);
+  assert.ok(restored.items.some(item => item.kind === "agent" && item.text === "Smoke reply " + (before + 1)));
+  assert.equal(requests, before + 1);
+  console.log("Real Codex completed its turn while Web was down and restored the answer exactly once");
 } catch (error) {
   console.error(error.stack);
   if (stderr) console.error(stderr.slice(-2000));
@@ -432,6 +464,11 @@ requires_openai_auth = false
   if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
     const exited = new Promise((resolve) => daemon.once("exit", resolve));
     daemon.kill("SIGTERM");
+    await exited;
+  }
+  if (runtime && runtime.exitCode === null && runtime.signalCode === null) {
+    const exited = new Promise(resolve => runtime.once("exit", resolve));
+    runtime.kill("SIGTERM");
     await exited;
   }
   if (child.exitCode === null && child.signalCode === null) {

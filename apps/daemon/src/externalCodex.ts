@@ -157,6 +157,10 @@ export class ExternalCodexController {
     pid: number,
   ): Promise<Array<[string, ExternalCodexOwner]>> {
     if (this.isIgnoredPid(pid)) return [];
+    // A CLI shim can launch the actual app-server under a different PID.
+    // A runtime-owned process must never be signalled as an external writer.
+    const group = await readFile(this.processPath(pid, "cgroup"), "utf8").catch(() => "");
+    if (/\/codex-console-runtime\.service(?:\/|$)/m.test(group)) return [];
     const args = await this.readCommandArgs(pid);
     if (!args.length) return [];
 
@@ -257,6 +261,7 @@ export class ExternalCodexController {
       return false;
     }
     try {
+      if (this.isIgnoredPid(owner.pid)) return false;
       this.signalProcess(owner.pid, "SIGINT");
       this.cache.expiresAt = 0;
       return true;
@@ -272,6 +277,7 @@ export class ExternalCodexController {
       return false;
     }
     try {
+      if (this.isIgnoredPid(owner.pid)) return false;
       this.signalProcess(owner.pid, "SIGTERM");
       this.cache.expiresAt = 0;
       return true;

@@ -39,14 +39,17 @@
 
 ## 项目用途
 
-Codex WebApp 在本机运行 daemon，由 daemon 通过 stdio 启动并管理官方 `codex app-server`。浏览器通过经过认证的 HTTP 和 WebSocket 连接 daemon，不需要云端中转服务。
+本机独立运行服务通过 stdio 管理两个账号的 `codex app-server`。Web 服务崩溃或重启时，正在执行的 Codex 任务继续运行。浏览器通过经过认证的 HTTP 和 WebSocket 连接 daemon，不需要云端中转服务。
 
 ```text
 手机 / 桌面浏览器
           |
           | HTTP + WebSocket
           v
-codex-console daemon
+codex-console Web
+          | 本机私有 Unix 套接字
+          v
+codex-console-runtime
           |
           | stdin/stdout JSONL
           v

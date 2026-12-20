@@ -14,6 +14,7 @@ import { allowedOrigin, config } from "./config.js";
 import { loadState, getCustomModels, getState, persistState, setCustomModels } from "./state.js";
 import { authenticated, login, logout, requireAuth, setPassword } from "./auth.js";
 import { errorTextFromRaw, itemFromRaw, planFromRaw, statusFromRaw, tokenUsageFromRaw } from "./codex.js";
+import { launchStandaloneRuntime } from "./runtimeLink.js";
 import { CodexProfiles } from "./codexProfiles.js";
 import { goalFromRaw, goalUnsupported, goalUpdateSchema } from "./goal.js";
 import { executionSettingsSchema, permissionUpdateSchema } from "./executionSettings.js";
@@ -35,7 +36,27 @@ import { VideoPreview, VideoPreviewError } from "./videoPreview.js";
 import type { ConsoleEvent, GoalState, ModelOption, ThreadSnapshot, ThreadStatus, ThreadSummary, TurnAttachment, TurnInput } from "./types.js";
 
 const daemon = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } });
-const codex = new CodexProfiles();
+const codex = new CodexProfiles({
+  restore(profile, state) {
+    // The runtime is authoritative after reconnect. Discard stale Web caches.
+    for (const [id, thread] of knownThreads) {
+      if (thread.profile !== profile) continue;
+      queuedTurns.delete(id);
+      activeCompactions.delete(id);
+      lastActivities.delete(id);
+      snapshots.delete(id);
+    }
+    for (const { thread, entries } of state.queues) {
+      knownThreads.set(thread.id, { ...thread, profile });
+      queuedTurns.set(thread.id, entries);
+    }
+    for (const id of state.compacting) activeCompactions.add(id);
+    for (const socket of sockets) {
+      const id = subscriptions.get(socket);
+      if (id && knownThreads.get(id)?.profile === profile) socket.close(1012, "Resync");
+    }
+  },
+});
 const officialQuota = new QuotaCache(async () => {
   await codex.requireLogin("official");
   return codex.official.request("account/rateLimits/read", {}, 30000);
@@ -63,6 +84,7 @@ const videoPreviews = new VideoPreview();
 const activityTracker = new ThreadActivityTracker(
   (threadId, turnId) => codex.forThread(threadId).ownsTurn(threadId, turnId),
   (rolloutPath) => externalCodex.ownerFor(rolloutPath),
+  (id) => codex.forThread(id).activeTurnId(id),
 );
 const threadIndex = new ThreadIndexReconciler({
   scan: (archived) => codex.listThreadPage({ archived }, { useStateDbOnly: false }),
@@ -147,12 +169,20 @@ function mergeModels(official: ModelOption[], profile: CodexProfile): ModelOptio
 function queueState(threadId: string): void {
   broadcast({ type: "turn_queue_state", threadId, queue: queuedTurns.get(threadId) ?? [] }, threadId);
 }
-function queueTurn(threadId: string, input: TurnInput, settings: ExecutionSettings = {}): string {
+async function saveQueue(threadId: string, entries: QueueEntry[]) {
+  const thread = knownThreads.get(threadId);
+  if (!thread) throw new Error("请先打开线程");
+  await codex.forThread(threadId).request("runtime/queue", { thread, entries });
+  if (entries.length) queuedTurns.set(threadId, entries);
+  else queuedTurns.delete(threadId);
+}
+
+async function queueTurn(threadId: string, input: TurnInput, settings: ExecutionSettings = {}): Promise<string> {
   const id = randomUUID();
-  const queue = queuedTurns.get(threadId) ?? [];
+  const queue = [...(queuedTurns.get(threadId) ?? [])];
   if (queue.length >= 1000) throw new Error("此线程排队指令已达到上限，请先处理队列");
   queue.push({ id, ...input, ...settings, createdAt: new Date().toISOString() });
-  queuedTurns.set(threadId, queue);
+  await saveQueue(threadId, queue);
   broadcast(
     {
       type: "turn_queued",
@@ -235,6 +265,7 @@ async function serializeTurnOperation(
 
 async function takeControl(thread: ThreadSummary): Promise<boolean> {
   if (await codex.forThread(thread.id).tryTakeControl(thread.id)) return true;
+  if (!codex.forThread(thread.id).connected) return false;
   const owner = await externalCodex.ownerFor(thread.rolloutPath);
   if (!owner || owner.active) return false;
   await externalCodex.closeIdleOwner(thread.rolloutPath);
@@ -266,8 +297,8 @@ async function drainQueuedTurnsLocked(threadId: string): Promise<void> {
       threadId,
       { text: next.text, attachments: next.attachments },
       { model: next.model, effort: next.effort, serviceTier: next.serviceTier, mode: next.mode },
+      next.id,
     );
-    queueState(threadId);
     queue.shift();
     if (queue.length === 0) queuedTurns.delete(threadId);
     else queuedTurns.set(threadId, queue);
@@ -280,6 +311,7 @@ async function drainQueuedTurnsLocked(threadId: string): Promise<void> {
       },
       threadId,
     );
+    queueState(threadId);
   } catch (error) {
     broadcast(
       {
@@ -327,6 +359,8 @@ function updateSnapshot(event: ConsoleEvent): void {
     }
   }
   if (!event.threadId) return;
+  if (!snapshots.has(event.threadId) && (["turn/completed", "turn/interrupted", "thread/closed", "thread/compacted"].includes(event.sourceMethod) ||
+    (event.sourceMethod === "error" && event.event.willRetry !== true))) activeCompactions.delete(event.threadId);
   if (event.sourceMethod === "thread/goal/updated" || event.sourceMethod === "thread/goal/cleared") {
     const previous = goalStates.get(event.threadId);
     try {
@@ -553,6 +587,8 @@ async function buildServer(): Promise<void> {
     for (const [id, activity] of lastActivities) if (isTurnActiveStatus(activity.status)) active.add(id);
     return ok(request, {
       ok: true, daemonVersion: "0.1.0", buildRevision: process.env.CODEX_CONSOLE_BUILD_REVISION,
+      runtimeIsolated: true, runtimeRevision: codex.api.runtimeRevision,
+      runtimeConnected: codex.api.connected && (!codex.configured || codex.official.connected),
       codexVersion: codex.version, appServer: codex.version === "unknown" ? "starting" : "ready",
       officialCodexVersion: codex.official.version,
       officialAppServer: !codex.configured ? "disabled" : codex.official.version === "unknown" ? "starting" : "ready",
@@ -1061,11 +1097,12 @@ async function buildServer(): Promise<void> {
     const parsed = z.discriminatedUnion("action", [z.object({ action: z.literal("delete"), id: z.string() }), z.object({ action: z.literal("edit"), id: z.string(), text: z.string().trim().max(100000) }), z.object({ action: z.literal("reorder"), ids: z.array(z.string()).max(1000) })]).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send(failure(request, "invalid_queue", "排队操作无效"));
     try { await serializeTurnOperation(request.params.threadId, async () => {
-      const queue = queuedTurns.get(request.params.threadId) ?? []; const input = parsed.data;
+      let queue = (queuedTurns.get(request.params.threadId) ?? []).map(entry => ({ ...entry })); const input = parsed.data;
       if (input.action === "reorder") {
         if (input.ids.length !== queue.length || new Set(input.ids).size !== queue.length || input.ids.some((id) => !queue.some((entry) => entry.id === id))) throw new Error("队列已变化，请刷新后重试");
-        queuedTurns.set(request.params.threadId, input.ids.map((id) => queue.find((entry) => entry.id === id)!));
+        queue = input.ids.map((id) => queue.find((entry) => entry.id === id)!);
       } else { const index = queue.findIndex((entry) => entry.id === input.id); const entry = queue[index]; if (!entry) throw new Error("该指令已开始执行或取消"); if (input.action === "delete") queue.splice(index, 1); else { if (!input.text && !entry.attachments.length) throw new Error("消息不能为空"); entry.text = input.text; } }
+      await saveQueue(request.params.threadId, queue);
       queueState(request.params.threadId);
     }); return ok(request, queuedTurns.get(request.params.threadId) ?? []); }
     catch (error) { return reply.code(409).send(failure(request, "queue_changed", error instanceof Error ? error.message : "队列操作失败")); }
@@ -1190,11 +1227,11 @@ async function buildServer(): Promise<void> {
               const settings = executionSettingsSchema.parse({ model, effort: action.effort, serviceTier: action.serviceTier, mode: action.mode });
               const activity = await activityTracker.inspect(thread);
               if (isTurnActiveStatus(activity.status) || activeCompactions.has(thread.id)) {
-                queueTurn(action.threadId as string, input, settings);
+                await queueTurn(action.threadId as string, input, settings);
                 return;
               }
               if (!(await takeControl(thread))) {
-                queueTurn(action.threadId as string, input, settings);
+                await queueTurn(action.threadId as string, input, settings);
                 return;
               }
               await codex.forThread(action.threadId as string).startTurn(action.threadId as string, input, settings);
@@ -1207,7 +1244,7 @@ async function buildServer(): Promise<void> {
               if (codex.forThread(action.threadId as string).ownsTurn(action.threadId as string, action.turnId as string)) {
                 await codex.forThread(action.threadId as string).steerTurn(action.threadId as string, action.turnId as string, input);
               } else {
-                queueTurn(action.threadId as string, input, executionSettingsSchema.parse({ model: action.model, effort: action.effort, serviceTier: action.serviceTier, mode: action.mode }));
+                await queueTurn(action.threadId as string, input, executionSettingsSchema.parse({ model: action.model, effort: action.effort, serviceTier: action.serviceTier, mode: action.mode }));
               }
             });
             return;
@@ -1216,7 +1253,7 @@ async function buildServer(): Promise<void> {
             await serializeTurnOperation(action.threadId, async () => {
               if (!knownThreads.has(action.threadId as string) || archivedIds.has(action.threadId as string)) throw new Error("请先打开未归档的线程");
               const input = await resolveTurnInput(action);
-              queueTurn(action.threadId as string, input, executionSettingsSchema.parse({ model: action.model, effort: action.effort, serviceTier: action.serviceTier, mode: action.mode }));
+              await queueTurn(action.threadId as string, input, executionSettingsSchema.parse({ model: action.model, effort: action.effort, serviceTier: action.serviceTier, mode: action.mode }));
               void drainQueuedTurns(action.threadId as string);
             });
             return;
@@ -1303,11 +1340,30 @@ async function buildServer(): Promise<void> {
 const cliHandled = await runCli();
 if (!cliHandled) {
   await buildServer();
+  await launchStandaloneRuntime();
+  let closing = false;
+  let connecting = false;
+  async function connect() {
+    if (closing || connecting || (codex.api.connected && (!codex.configured || codex.official.connected))) return;
+    connecting = true;
+    try {
+      await codex.start();
+      if (codex.configured) void officialQuota.refresh();
+    } catch { /* A separately managed runtime may still be starting. */ }
+    finally { connecting = false; }
+  }
+  await connect();
   await daemon.listen({ host: config.host, port: config.port });
-  void codex.start().then(() => {
-    if (codex.configured) void officialQuota.refresh();
-  }).catch(() => daemon.log.warn("Codex app-server 初始化失败，发送请求时将重试"));
+  const reconnect = setInterval(() => void connect(), 1000);
+  reconnect.unref();
   daemon.log.info(`Codex Console listening on http://${config.host}:${config.port}`);
-  process.once("SIGINT", async () => { await codex.stop(); await daemon.close(); process.exit(0); });
-  process.once("SIGTERM", async () => { await codex.stop(); await daemon.close(); process.exit(0); });
+  const close = async () => {
+    closing = true;
+    clearInterval(reconnect);
+    await codex.stop();
+    await daemon.close();
+    process.exit(0);
+  };
+  process.once("SIGINT", close);
+  process.once("SIGTERM", close);
 }

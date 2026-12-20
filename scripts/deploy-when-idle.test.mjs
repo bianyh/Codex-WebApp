@@ -70,6 +70,7 @@ describe("deferred deployment", () => {
     const { isIdleHealth } = await import("./deploy-when-idle.mjs");
     const ready = { ok: true, data: { ok: true, appServer: "ready", activeThreads: 0 } };
     expect(isIdleHealth(ready)).toBe(true);
+    expect(isIdleHealth({ ...ready, data: { ...ready.data, runtimeConnected: false } })).toBe(false);
     expect(isIdleHealth(undefined)).toBe(false);
     expect(isIdleHealth({ ...ready, data: { ...ready.data, activeThreads: 1 } })).toBe(false);
     for (const key of ["activeCommands", "activeUploads", "activeVideoConversions", "queuedTurns", "pendingRequests", "turnOperations"]) {

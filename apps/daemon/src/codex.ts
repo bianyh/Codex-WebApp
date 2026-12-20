@@ -1,3 +1,6 @@
+import type { Socket } from "node:net";
+import { connectRuntime, sendFrame, type RuntimeState } from "./runtimeLink.js";
+import type { CodexProfile } from "./types.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { CodexFrameTooLarge, CodexJsonlReader } from "./codexJsonl.js";
@@ -10,7 +13,7 @@ import { permissionsFromRuntime, type PermissionUpdate } from "./permissions.js"
 import type { ExecutionSettings, RuntimeSettings } from "./types.js";
 import { threadForkSchema, type ThreadForkInput } from "./threadFork.js";
 
-type RpcResponse = { id?: string | number; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
+type RpcResponse = { oversized?: boolean; id?: string | number; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
 type RpcNotification = { method: string; id?: string | number; params?: Record<string, unknown> };
 type RpcMessage = RpcResponse | RpcNotification;
 
@@ -215,6 +218,9 @@ export function tokenUsageFromRaw(value: unknown): ThreadSnapshot["tokenUsage"] 
 }
 
 export class CodexProcess {
+  private link?: Socket;
+  private runtimePid?: number;
+  runtimeRevision?: string;
   private child: ChildProcessWithoutNullStreams | null = null;
   private nextId = 1;
   private waiters = new Map<string | number, RequestWaiter>();
@@ -231,6 +237,8 @@ export class CodexProcess {
   private _capabilities: AdapterCapabilities = { codexVersion: "unknown", methods: [], supportsSteer: true, supportsApprovals: true, supportsDiff: true, supportsPlan: true };
 
   constructor(private readonly options: {
+    remote?: CodexProfile;
+    restored?: (state: RuntimeState) => void;
     environment?: NodeJS.ProcessEnv;
     args?: string[];
     prepare?: () => Promise<void>;
@@ -239,7 +247,54 @@ export class CodexProcess {
 
   get version(): string { return this._version; }
   get capabilities(): AdapterCapabilities { return this._capabilities; }
-  get pid(): number | undefined { return this.child?.pid; }
+  get pid(): number | undefined { return this.child?.pid ?? this.runtimePid; }
+  get connected(): boolean { return Boolean(this.link && !this.link.destroyed); }
+
+  controlState() {
+    return {
+      version: this.version, capabilities: this.capabilities, pid: this.pid,
+      active: [...this.activeTurns], loaded: [...this.loadedThreads],
+      pending: [...this.pendingRequests], settings: [...this.settings],
+    };
+  }
+
+  // Keep ownership facts in the runtime even if Web misses the RPC response.
+  recordRuntimeResult(method: string, threadId: string | undefined, response: unknown) {
+    const result = response as { thread?: { id?: string }; turn?: { id?: string } } | undefined;
+    if (["thread/start", "thread/resume", "thread/fork"].includes(method)) {
+      const id = result?.thread?.id ?? threadId;
+      if (id) {
+        this.loadedThreads.add(id);
+        this.settings.set(id, runtimeSettingsFromRaw(result));
+      }
+    }
+    if (method === "turn/start" && threadId && result?.turn?.id) this.activeTurns.set(threadId, result.turn.id);
+  }
+
+  private async attach(profile: CodexProfile) {
+    const socket = await connectRuntime(profile, {
+      restore: state => {
+        this.runtimePid = state.pid;
+        this.runtimeRevision = state.revision;
+        this._version = state.version;
+        this._capabilities = state.capabilities;
+        this.activeTurns = new Map(state.active);
+        this.loadedThreads = new Set(state.loaded);
+        this.settings = new Map(state.settings);
+        this.pendingRequests = new Map(state.pending);
+        this.options.restored?.(state);
+      },
+      receive: line => this.handleLine(line),
+      disconnect: () => {
+        this.link = undefined;
+        this._version = "unknown";
+        this.rejectAll(new Error("Codex 运行服务已断开，请重新连接并核对任务状态"));
+      },
+    });
+    if (this.stopping || socket.destroyed) { socket.destroy(); throw new Error("Codex runtime disconnected"); }
+    this.link = socket;
+  }
+
   get activeThreadIds(): string[] { return [...this.activeTurns.keys()]; }
   get pendingCount(): number { return this.pendingRequests.size; }
   getPendingRequests(threadId: string): PendingRequest[] { return [...this.pendingRequests.values()].filter((entry) => entry.threadId === threadId).map((entry) => entry.request); }
@@ -298,13 +353,14 @@ export class CodexProcess {
 
   async start(): Promise<void> {
     if (this.starting) return this.starting;
-    if (this.child && !this.child.killed) return;
+    if (this.connected || (this.child && !this.child.killed)) return;
     this.stopping = false;
     this.starting = this.launch().finally(() => { this.starting = null; });
     return this.starting;
   }
 
   private async launch(): Promise<void> {
+    if (this.options.remote) return this.attach(this.options.remote);
     await this.options.prepare?.();
     if (this.stopping) throw new Error("Codex app-server stopped");
     return new Promise((resolve, reject) => {
@@ -370,6 +426,10 @@ export class CodexProcess {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    if (this.options.remote) {
+      this.link?.destroy();
+      return;
+    }
     const child = this.child;
     if (!child) return;
     this.child = null;
@@ -386,13 +446,23 @@ export class CodexProcess {
   async request(method: string, params?: unknown, timeoutMs = 60000): Promise<unknown> {
     await this.startIfNeeded(method);
     const child = this.child;
-    if (!child?.stdin.writable) throw new Error("Codex app-server is unavailable");
+    const link = this.link;
+    if (!link && !child?.stdin.writable) throw new Error("Codex app-server is unavailable");
     const id = this.nextId++;
-    const message = JSON.stringify({ method, id, params: params ?? {} }) + "\n";
+    const message = { method, id, params: params ?? {} };
+    const line = child ? JSON.stringify(message) + "\n" : "";
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.waiters.delete(id); reject(new Error(`RPC timeout: ${method}`)); }, timeoutMs);
       this.waiters.set(id, { resolve, reject, timer });
-      child.stdin.write(message, (error) => {
+      if (link) {
+        if (!sendFrame(link, { ...message, timeoutMs })) {
+          clearTimeout(timer);
+          this.waiters.delete(id);
+          reject(new Error("无法向 Codex 运行服务发送请求"));
+        }
+        return;
+      }
+      child!.stdin.write(line, (error) => {
         if (!error) return;
         const waiter = this.waiters.get(id);
         if (!waiter) return;
@@ -679,9 +749,12 @@ export class CodexProcess {
     snapshot.thread.canRetry = true;
     return snapshot;
   }
-  async startTurn(threadId: string, input: TurnInput, settings?: ExecutionSettings): Promise<unknown> {
+  async startTurn(threadId: string, input: TurnInput, settings?: ExecutionSettings, queuedId?: string): Promise<unknown> {
     await this.ensureLoaded(threadId);
-    const result = await this.request("turn/start", { threadId, input: userInputFromTurn(input), ...executionParams(settings ?? {}, this.settings.get(threadId)?.model) });
+    const params = { threadId, input: userInputFromTurn(input), ...executionParams(settings ?? {}, this.settings.get(threadId)?.model) };
+    const result = queuedId && this.options.remote
+      ? await this.request("runtime/dequeue", { queuedId, params })
+      : await this.request("turn/start", params);
     const turn = result && typeof result === "object" ? (result as Record<string, unknown>).turn : undefined;
     if (turn && typeof turn === "object" && typeof (turn as Record<string, unknown>).id === "string") this.activeTurns.set(threadId, String((turn as Record<string, unknown>).id));
     return result;
@@ -724,6 +797,10 @@ export class CodexProcess {
   }
   async respond(requestId: string | number, response: unknown): Promise<void> {
     if (!this.pendingRequests.has(requestId)) throw new Error("该请求已处理或不存在，请刷新线程");
+    if (this.options.remote) {
+      await this.request("runtime/respond", { requestId, response });
+      return;
+    }
     await this.writeResponse(requestId, response);
     const pending = this.pendingRequests.get(requestId);
     this.pendingRequests.delete(requestId);
@@ -763,7 +840,8 @@ export class CodexProcess {
       const waiter = this.waiters.get(message.id);
       if (!waiter) return;
       clearTimeout(waiter.timer); this.waiters.delete(message.id);
-      if (message.error) waiter.reject(new Error(message.error.message ?? "Codex RPC error")); else waiter.resolve(message.result);
+      if (message.oversized) waiter.reject(new CodexFrameTooLarge());
+      else if (message.error) waiter.reject(new Error(message.error.message ?? "Codex RPC error")); else waiter.resolve(message.result);
       return;
     }
     if ("method" in message && typeof message.method === "string") {

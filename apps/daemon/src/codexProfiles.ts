@@ -1,3 +1,4 @@
+import type { RuntimeState } from "./runtimeLink.js";
 import os from "node:os";
 import path from "node:path";
 import { mkdir, realpath, stat } from "node:fs/promises";
@@ -60,14 +61,33 @@ export class CodexProfiles {
   private startingLogin = false;
   private loginExpiry?: NodeJS.Timeout;
 
-  constructor(processes: { api?: CodexProcess; official?: CodexProcess } = {}) {
+  constructor(processes: { api?: CodexProcess; official?: CodexProcess; restore?: (profile: CodexProfile, state: RuntimeState) => void } = {}) {
     const { officialCodexHome: home, officialProxyUrl: proxy } = config;
     const apiEnv = { ...process.env };
     delete apiEnv.CODEX_OFFICIAL_PROXY_URL;
     delete apiEnv.CODEX_OFFICIAL_HOME;
+    delete apiEnv.CODEX_CONSOLE_RUNTIME_DIR;
     this.configured = Boolean(proxy.trim() || processes.official);
-    this.api = processes.api ?? new CodexProcess({ environment: apiEnv });
+    const remote = (profile: CodexProfile) => processes.restore ? {
+      remote: profile,
+      restored: (state: RuntimeState) => {
+        const ids = [...state.loaded, ...state.active.map(([id]) => id), ...state.queues.map(q => q.thread.id), ...state.compacting];
+        for (const [, pending] of state.pending) if (pending.threadId) ids.push(pending.threadId);
+        for (const id of ids) this.owners.set(id, profile);
+        if (profile === "official") {
+          this.endLogin();
+          if (state.login) {
+            this.loginId = state.login.id;
+            this.loginExpiry = setTimeout(() => this.endLogin(), Math.max(0, state.login.expires - Date.now()));
+            this.loginExpiry.unref();
+          }
+        }
+        processes.restore?.(profile, state);
+      },
+    } : {};
+    this.api = processes.api ?? new CodexProcess({ ...remote("api"), environment: apiEnv });
     this.official = processes.official ?? new CodexProcess({
+      ...remote("official"),
       environment: officialCodexEnvironment(apiEnv, home, proxy),
       prepare: () => prepareOfficialHome(home, apiEnv.CODEX_HOME || path.join(os.homedir(), ".codex"), proxy),
       args: ["-c", 'model_provider="openai"', "-c", 'forced_login_method="chatgpt"', "-c", 'cli_auth_credentials_store="file"'],

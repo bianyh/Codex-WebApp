@@ -39,14 +39,17 @@ Each screenshot uses the same sample conversation. Higher opacity makes the wall
 
 ## What It Does
 
-Codex WebApp runs a local daemon that starts and supervises the official `codex app-server` over stdio. The browser connects to the daemon through authenticated HTTP and WebSocket endpoints. No cloud relay is required.
+A separate local runtime manages both Codex profiles over stdio. Running turns survive a Web service crash or restart. The browser connects to the daemon through authenticated HTTP and WebSocket endpoints. No cloud relay is required.
 
 ```text
 Phone / desktop browser
           |
           | HTTP + WebSocket
           v
-codex-console daemon
+codex-console Web
+          | private Unix sockets
+          v
+codex-console-runtime
           |
           | stdin/stdout JSONL
           v

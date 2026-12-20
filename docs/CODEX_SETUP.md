@@ -28,7 +28,7 @@ command -v codex
 先检查是否已有服务、监听端口和当前任务：
 
 ```bash
-systemctl --user status codex-console.service --no-pager
+systemctl --user status codex-console.service codex-console-runtime.service --no-pager
 ss -ltnp | rg ':8787\b' || true
 curl -sS --max-time 3 http://127.0.0.1:8787/api/healthz || true
 ```
@@ -111,11 +111,14 @@ chmod 600 "$HOME/.config/codex-console/environment"
 
 ```bash
 mkdir -p "$HOME/.config/systemd/user"
-install -m 600 "$PWD/deploy/codex-console.service" \
-  "$HOME/.config/systemd/user/codex-console.service"
+install -m 600 "$PWD"/deploy/codex-console{,-runtime}.service "$HOME/.config/systemd/user/"
 systemctl --user daemon-reload
-systemctl --user enable --now codex-console.service
+systemctl --user enable --now codex-console-runtime.service codex-console.service
 ```
+
+首次安装同时启用两个单元。已有单服务安装请使用第 8 节空闲部署流程，避免新旧进程同时持有会话。两个单元共享环境文件，`CODEX_CONSOLE_RUNTIME_DIR` 默认由模板指向同一私有运行目录。运行服务拥有该目录，Web 只连接套接字。不要添加会联动停止运行服务的依赖。健康接口中的 `runtimeConnected` 应为 true，完整部署后 `runtimeRevision` 应与 `buildRevision` 一致。
+
+Web 单元单独重启时，Codex 继续执行，浏览器会重连。Web 的上传、视频转换和直接 Shell 命令仍可能受影响。停止运行服务会中断 Codex 任务，清空内存审批与队列。部署前检查两个单元和全部活动计数。
 
 服务单元必须保持以下安全前提：
 
@@ -129,7 +132,7 @@ systemctl --user enable --now codex-console.service
 启用后检查：
 
 ```bash
-systemctl --user status codex-console.service --no-pager
+systemctl --user status codex-console.service codex-console-runtime.service --no-pager
 curl -sS http://127.0.0.1:8787/api/healthz
 journalctl --user -u codex-console.service -n 80 --no-pager
 ```
@@ -177,7 +180,7 @@ CODEX_COMMAND=/absolute/path/to/new/codex npm run codex:smoke
 
 一起升级 CLI 时，向同一个后台任务提供 `CODEX_CONSOLE_DEPLOY_CODEX_COMMAND`（新版可执行文件的绝对路径）和 `CODEX_CONSOLE_EXPECTED_VERSION`（如 `0.170.0`）。脚本准备 release 和实际切换前都会检查文件与版本；只有空闲时才写入服务的 `CODEX_COMMAND`。如新服务未通过健康校验，会恢复原配置及原 Codex 路径。
 
-脚本准备独立 release 后，每 5 秒检查健康接口，连续 6 次确认空闲才更新自启动单元并重启。无法读取健康状态、Codex 未就绪、活动对话未结束时继续等待。新服务健康接口还提供命令、排队消息、审批和 Turn 操作计数，部署会一并等待这些工作结束。首次从旧服务升级时只拥有旧健康接口的对话计数，安排部署期间不要新开命令或新发消息。
+脚本准备独立 release 后，每 5 秒检查健康接口，连续 6 次确认空闲才切换两个自启动单元，先启动运行服务，再启动 Web 并验证连接。无法读取健康状态、Codex 未就绪、活动对话未结束时继续等待。新服务健康接口还提供命令、排队消息、审批和 Turn 操作计数，部署会一并等待这些工作结束。首次从旧服务升级时只拥有旧健康接口的对话计数，安排部署期间不要新开命令或新发消息。
 
 已验证版本保存于 `~/.local/state/codex-console/deployment/releases`，当前版本由 `current` 链接指向。配置备份和部署结果也保存在此目录，权限限制为当前用户；不会保存密码明文。重启后健康检查失败会恢复原服务配置。此脚本不提交或推送代码，也不修改 Codex 凭据。
 

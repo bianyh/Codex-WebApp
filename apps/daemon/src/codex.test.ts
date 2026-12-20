@@ -508,6 +508,11 @@ describe("cross-window thread activity", () => {
 
       await expect(controller.interrupt(rolloutPath)).resolves.toBe(true);
       expect(signals).toEqual([[ownerPid, "SIGINT"]]);
+      await writeFile(path.join(ownerRoot, "cgroup"), "0::/user.slice/app.slice/codex-console-runtime.service\n");
+      expect(await controller.ownerFor(rolloutPath, true)).toBeNull();
+      expect(await controller.interrupt(rolloutPath, true)).toBe(false);
+      expect(await controller.closeIdleOwner(rolloutPath)).toBe(false);
+      expect(signals).toHaveLength(1);
     } finally {
       await rm(procRoot, { recursive: true, force: true });
     }

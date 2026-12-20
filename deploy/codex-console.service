@@ -2,9 +2,11 @@
 Description=Codex WebApp local mobile control plane
 Documentation=https://github.com/bianyh/Codex-WebApp
 After=network-online.target
-Wants=network-online.target
+Wants=network-online.target codex-console-runtime.service
+After=codex-console-runtime.service
 
 [Service]
+Environment=CODEX_CONSOLE_RUNTIME_DIR=%t/codex-console
 Type=simple
 # The values below are safe defaults. Override them in
 # ~/.config/codex-console/environment for a different checkout or toolchain.

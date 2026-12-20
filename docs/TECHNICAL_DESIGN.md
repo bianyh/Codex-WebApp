@@ -65,8 +65,12 @@ OpenAI Docs 在当前网络环境下无法直接抓取正文，官方页面可�
 │ Auth + Session               │
 │ Project Policy               │
 │ Profile Router + Codex Adapter│
-│ Event Store / Replay Buffer  │
-│ Process Supervisor           │
+│ Timeline / WebSocket         │
+└──────────────┬───────────────┘
+               │ private Unix sockets
+┌──────────────▼───────────────┐
+│ codex-console-runtime        │
+│ Turns / Approvals / Queues   │
 └──────────────┬───────────────┘
                │ stdin/stdout JSONL
        ┌───────┴────────┐
@@ -81,9 +85,11 @@ OpenAI Docs 在当前网络环境下无法直接抓取正文，官方页面可�
 
 ### 3.1 进程边界
 
-Daemon 是唯一允许接触浏览器的进程，也是唯一直接启动和管理 `codex app-server` 的进程。前端不能直接打开 app-server 的 stdio、Unix socket 或 WebSocket。
+Web 和运行服务由两个独立的 systemd 用户单元管理，分属不同的 cgroup。只有 Web 接受浏览器连接。运行服务独占 app-server 的 stdio，在没有 Web 连接时继续消费输出、记录活动轮次和审批。每个账号使用独立的 Unix 套接字，目录权限 0700，套接字权限 0600。Web 的停止、崩溃或连接背压不会向 Codex 发送中止信号。
 
-Daemon 按账号 Profile 管理 app-server。`api` Profile 沿用服务用户当前的 Codex 配置和 `CODEX_HOME`，保证已有 API Provider、线程和设置继续使用。`official` Profile 使用独立的 `CODEX_HOME`，通过 app-server 的 ChatGPT 设备码登录。线程列表合并两个 Profile，线程摘要带有归属 Profile，后续读写按线程归属转发。两个 app-server 都只经由 daemon 的 stdio 管理。
+Web 重新连接时先同步线程归属、运行设置、活动轮次、压缩状态、审批和队列，再通过 Codex 历史重建页面。运行服务在内存中保留已确认的队列。Web 离线时新指令等待重新连接，运行服务在确认启动排队轮次后才移除该条目。断线后不会自动重放未确认的普通 RPC。运行服务自身退出或主机重启仍会中断任务。
+
+运行服务按账号 Profile 管理 app-server。`api` Profile 沿用服务用户当前的 Codex 配置和 `CODEX_HOME`，保证已有 API Provider、线程和设置继续使用。`official` Profile 使用独立的 `CODEX_HOME`，通过 app-server 的 ChatGPT 设备码登录。线程列表合并两个 Profile，线程摘要带有归属 Profile，后续读写按线程归属转发。两个 app-server 都只经由运行服务的 stdio 管理。
 
 官方 Profile 的网络环境仅传给它自己的 Codex 子进程。`CODEX_OFFICIAL_PROXY_URL` 可设置 HTTP 代理地址；代理地址和官方账号令牌不写入仓库或前端。daemon 根据 `CODEX_CONSOLE_DATA_DIR` 将官方 Profile 数据保存在仓库之外。官方登录通过 `account/login/start` 获取设备码并跳转到官方验证页，一次性验证码只在本机浏览器短暂展示。
 
@@ -137,7 +143,7 @@ codex app-server --listen stdio://
 - 以换行分隔 JSON 为读取单位，不用整块 stdout 解析；
 - 只把 stdout 当作 JSON-RPC 通道，stderr 进入脱敏日志；
 - 为每个请求维护 `id -> Promise` 关联表；
-- 限制单行最大字节数，超限时终止异常进程；
+- 限制单行最大字节数，超限时丢弃该帧并继续读取；
 - 进程退出时拒绝全部未完成请求，并向浏览器发送 `server/unavailable`；
 - 使用指数退避重启，连续失败达到阈值后停止自动重启并显示可操作错误。
 
@@ -215,7 +221,7 @@ interface CodexAdapter {
 - Plan 的步骤为 `{step,status}`；Token 用量为 `{total:{inputTokens,outputTokens,totalTokens},last:...}`；文件修改类型为 `{type,move_path?}`。daemon 与前端均规范化为稳定领域字段，不把对象直接渲染为数字或状态文字。
 - 权限请求回复 `{permissions,scope:"turn"}`，MCP elicitation 回复 `{action,content,_meta}`，不是通用 `{decision}`。所有 pending 请求保存在进程适配层，刷新和重新订阅时恢复；未知请求返回 JSON-RPC 错误，避免永久等待。
 - 普通 HTTP 局域网可能没有 `crypto.randomUUID`。所有前端本地 ID 复用兼容生成器；React 错误边界提供重载入口。发送失败显示错误并恢复文本，不允许错误展示自身导致黑屏。
-- 启动 daemon 后主动初始化 app-server，健康检查无需浏览器先打开模型列表。退出后立即将版本/ready 状态清空；后续请求可重新启动进程。
+- 启动运行服务后主动初始化 app-server，健康检查无需浏览器先打开模型列表。退出后立即将版本/ready 状态清空；后续请求可重新启动进程。
 - `npm run codex:smoke` 用隔离 Codex home 与本机模拟模型验证真实进程握手、发送、回退重发和旧历史分支；`npm run test:e2e` 验证局域网 HTTP 的 UI 回归。协议生成目录不提交。
 
 当前生成的协议至少包含以下能力，具体字段必须以生成产物为准：
@@ -630,9 +636,11 @@ Linux 使用 systemd：
 ```ini
 [Unit]
 Description=Codex Console
-After=network.target
+After=network.target codex-console-runtime.service
+Wants=codex-console-runtime.service
 
 [Service]
+Environment=CODEX_CONSOLE_RUNTIME_DIR=%t/codex-console
 Type=simple
 User=%i
 ExecStart=/usr/local/bin/codex-console start
