@@ -466,7 +466,7 @@ function ThreadDrawer({
             <MessageSquare size={15} />
             <span className="thread-row-copy">
               <strong>{thread.title || "未命名线程"}</strong>
-              <small><span className={`profile-indicator ${thread.profile ?? "api"}`}>{thread.profile === "official" ? "官方" : thread.profile === "antigravity" ? "Gemini" : "API"}</span>{thread.cwd ? serverBasename(thread.cwd) : "本机工作区"}</small>
+              <small><span className={`profile-indicator ${thread.profile ?? "api"}`}>{thread.profile === "official" ? "官方" : thread.profile === "antigravity" ? "Gemini" : thread.profile === "dsh" ? "DSH" : "API"}</span>{thread.cwd ? serverBasename(thread.cwd) : "本机工作区"}</small>
             </span>
             <StatusPill status={thread.status} />
           </button>
@@ -1081,6 +1081,7 @@ function App() {
   const { refresh: refreshProfiles } = profiles;
   const [officialModels, setOfficialModels] = useState<ModelOption[]>([]);
   const [antigravityModels, setAntigravityModels] = useState<ModelOption[]>([]);
+  const [dshModels, setDshModels] = useState<ModelOption[]>([]);
   const [defaultModel, setDefaultModel] = useState(() => localStorage.getItem("codex-console-default-model") ?? "");
   const [threadModels, setThreadModels] = useState<Record<string, string>>(storedThreadModels);
   const [attachments, setAttachments] = useState<UploadAttachment[]>([]);
@@ -1111,7 +1112,13 @@ function App() {
   const selectedProfile = selected
     ? (snapshot?.thread.id === selected ? snapshot.thread.profile : undefined) ?? threads.find((thread) => thread.id === selected)?.profile ?? "api"
     : "api";
-  const activeModels = selectedProfile === "official" ? officialModels : selectedProfile === "antigravity" ? antigravityModels : models;
+  const activeModels = selectedProfile === "official"
+    ? officialModels
+    : selectedProfile === "antigravity"
+      ? antigravityModels
+      : selectedProfile === "dsh"
+        ? dshModels
+        : models;
   const selectedModel = selected ? threadModels[selected] ?? (selectedProfile === "api" ? defaultModel : "") : defaultModel;
   const turnIsActive = isTurnActiveStatus(snapshot?.thread.status);
   const trimTimelineRef = useRef(true);
@@ -1309,6 +1316,17 @@ function App() {
     }).catch(() => { if (!canceled) setError("无法读取 Gemini (反重力) 模型列表"); });
     return () => { canceled = true; };
   }, [authenticated, profiles.status?.antigravity?.signedIn]);
+  useEffect(() => {
+    if (!authenticated || !profiles.status?.dsh?.signedIn) {
+      setDshModels([]);
+      return;
+    }
+    let canceled = false;
+    void api<ModelOption[]>("/api/models?profile=dsh").then((value) => {
+      if (!canceled) setDshModels(value.map((entry) => ({ ...entry, profile: "dsh" })));
+    }).catch(() => { if (!canceled) setError("无法读取 DeepSeek (DSH) 模型列表"); });
+    return () => { canceled = true; };
+  }, [authenticated, profiles.status?.dsh?.signedIn]);
   const addCustomModel = async (model: string, displayName?: string) => {
     const entry = await api<ModelOption>("/api/models/custom", {
       method: "POST",
@@ -1917,7 +1935,7 @@ function App() {
     model?: string;
     sandbox?: string;
     approvalPolicy?: string;
-    profile?: "api" | "official" | "antigravity";
+    profile?: "api" | "official" | "antigravity" | "dsh";
   }) => {
     const value = await api<Snapshot>("/api/threads", {
       method: "POST",
@@ -2098,6 +2116,8 @@ function App() {
           <StatusPill status={currentThread?.status ?? "unknown"} />
           {currentThread && (currentThread.profile === "antigravity" ? (
             <span className="profile-pill antigravity" title="Google Antigravity (agy ACP)">Gemini (反重力)</span>
+          ) : currentThread.profile === "dsh" ? (
+            <span className="profile-pill dsh" title="DeepSeek Harness (dsh ACP)">DeepSeek (DSH)</span>
           ) : (
             <button className={`profile-pill ${currentThread.profile === "official" ? "official" : "api"}`}
               disabled={!snapshot} title="切换账号续聊" aria-label={`切换账号续聊，当前为${currentThread.profile === "official" ? "官方账号" : "API 账号"}`}
@@ -2434,7 +2454,7 @@ function App() {
       {newThreadOpen && (
         <NewThreadDialog
           initialPath={currentThread?.cwd}
-          models={[...models, ...officialModels, ...antigravityModels]}
+          models={[...models, ...officialModels, ...antigravityModels, ...dshModels]}
           defaultModel={defaultModel}
           profiles={profiles}
           onClose={() => setNewThreadOpen(false)}

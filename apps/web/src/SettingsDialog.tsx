@@ -98,6 +98,24 @@ export function SettingsDialog({
               </small>
             </section>
           )}
+          {profiles.status?.dsh && (
+            <section className="official-login-card" aria-label="DeepSeek (DSH) 状态">
+              <div>
+                <strong>
+                  {profiles.status.dsh.signedIn
+                    ? "DeepSeek Harness (DSH) 已连接"
+                    : "DeepSeek Harness (DSH) 未就绪"}
+                </strong>
+              </div>
+              <small>
+                {profiles.status.dsh.signedIn
+                  ? "已通过本机 dsh --profile acp 接入，可在“新建线程”中选择 DeepSeek (DSH) 模型与推理强度。"
+                  : profiles.status.dsh.configured
+                    ? "已检测到 DSH，但 ACP 桥接未就绪。请确认本机 DeepSeek Harness 可正常运行。"
+                    : "未检测到本机 DSH。安装 DeepSeek Harness 或配置 CODEX_DSH_COMMAND 后重启即可启用。"}
+              </small>
+            </section>
+          )}
           <section className="settings-section">
             <div className="settings-section-title">
               <Palette size={16} />

@@ -8,6 +8,7 @@ import {
   mapAcpUsageToCodexTokenUsage,
   mapApprovalDecisionToAcpOutcome,
   mapPermissionsToAcpMode,
+  parseAcpConfigOptions,
   parseAgyModelsOutput,
 } from "./agyBridge.js";
 
@@ -70,13 +71,52 @@ rl.on("line", (line) => {
 `;
 
 describe("agy ACP bridge helpers", () => {
-  it("parses agy models CLI output", () => {
+  it("parses agy models CLI output and DSH grouped ACP configOptions", () => {
     const models = parseAgyModelsOutput(
       "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-hydrogen-low\tGemini Hydrogen (Low)\n",
     );
     expect(models).toEqual([
       { modelId: "gemini-4-neon-high", name: "Gemini Neon (High)" },
       { modelId: "gemini-4-hydrogen-low", name: "Gemini Hydrogen (Low)" },
+    ]);
+
+    const parsed = parseAcpConfigOptions([
+      {
+        id: "model",
+        category: "model",
+        currentValue: '["deepseek-official","deepseek-v4-flash"]',
+        options: [
+          {
+            group: "deepseek-official",
+            name: "DeepSeek API",
+            options: [
+              { value: '["deepseek-official","deepseek-v4-flash"]', name: "deepseek-v4-flash" },
+              { value: '["deepseek-official","deepseek-v4-pro"]', name: "DeepSeek-V4-Pro", description: "Stronger reasoning" },
+            ],
+          },
+        ],
+      },
+      {
+        id: "reasoning_effort",
+        category: "thought_level",
+        currentValue: "high",
+        options: [
+          { value: "off", name: "Off", description: "No reasoning" },
+          { value: "high", name: "High", description: "Balanced" },
+        ],
+      },
+    ]);
+    expect(parsed.modelConfigId).toBe("model");
+    expect(parsed.currentModelId).toBe('["deepseek-official","deepseek-v4-flash"]');
+    expect(parsed.models).toEqual([
+      { modelId: '["deepseek-official","deepseek-v4-flash"]', name: "DeepSeek API · deepseek-v4-flash", description: undefined },
+      { modelId: '["deepseek-official","deepseek-v4-pro"]', name: "DeepSeek API · DeepSeek-V4-Pro", description: "Stronger reasoning" },
+    ]);
+    expect(parsed.thoughtConfigId).toBe("reasoning_effort");
+    expect(parsed.defaultEffort).toBe("high");
+    expect(parsed.efforts).toEqual([
+      { reasoningEffort: "off", description: "No reasoning" },
+      { reasoningEffort: "high", description: "Balanced" },
     ]);
   });
 

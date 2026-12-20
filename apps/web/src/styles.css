@@ -586,13 +586,17 @@ html[data-theme="light"] .official-login-card small { color: #687587; }
 .profile-indicator { display: inline-flex; margin-right: 6px; color: #85b9ff; font-weight: 650; }
 .profile-indicator.official { color: #be9dff; }
 .profile-indicator.antigravity { color: #5fd4b8; }
+.profile-indicator.dsh { color: #74a9ff; }
 .profile-pill { flex: 0 0 auto; display: inline-flex; align-items: center; padding: 3px 7px; border: 1px solid #34445b; border-radius: 999px; color: #9fc5ff; font-size: 10px; line-height: 1.2; }
 .profile-pill.official { border-color: #53416e; color: #d0b8ff; }
 .profile-pill.antigravity { border-color: #2c6b5f; color: #7ee8ce; }
+.profile-pill.dsh { border-color: #2f528f; color: #98c1ff; }
 html[data-theme="light"] .profile-indicator.antigravity { color: #167c6b; }
+html[data-theme="light"] .profile-indicator.dsh { color: #2a5cc7; }
 html[data-theme="light"] .profile-pill { border-color: #c4d2e3; color: #416b9c; }
 html[data-theme="light"] .profile-pill.official { border-color: #d5c6ea; color: #7551a1; }
 html[data-theme="light"] .profile-pill.antigravity { border-color: #a9ddd1; color: #167c6b; }
+html[data-theme="light"] .profile-pill.dsh { border-color: #b7ccf5; color: #2a5cc7; }
 
 .thread-meta button.profile-pill { gap: 5px; min-height: 26px; padding: 4px 9px; background: var(--panel-2); cursor: pointer; }
 .thread-meta button.profile-pill:hover { border-color: currentColor; }

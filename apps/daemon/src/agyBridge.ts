@@ -1,11 +1,45 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CodexJsonlReader } from "./codexJsonl.js";
 import { resolveCommandForSpawn, terminateProcessTree } from "./platform.js";
+
+function resolveAcpSpawn(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): { command: string; args: string[]; env: NodeJS.ProcessEnv } {
+  if (process.platform === "win32" && /\.cmd$/i.test(command) && existsSync(command)) {
+    try {
+      const content = readFileSync(command, "utf8").slice(0, 8192);
+      const electronMatch = content.match(
+        /"%~dp0([^"\r\n]+?\.exe)"\s+--expose-internals\s+"%~dp0([^"\r\n]+?\.js)"/i,
+      );
+      if (electronMatch?.[1] && electronMatch[2]) {
+        const dir = path.dirname(command);
+        const exePath = path.resolve(dir, electronMatch[1]);
+        const scriptPath = path.resolve(dir, electronMatch[2]);
+        if (existsSync(exePath)) {
+          return {
+            command: exePath,
+            args: ["--expose-internals", scriptPath, ...args],
+            env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
+          };
+        }
+      }
+    } catch {
+      /* Fall back to resolveCommandForSpawn below. */
+    }
+  }
+  const spec = resolveCommandForSpawn(command, args, env);
+  return { command: spec.command, args: spec.args, env };
+}
+
+export type AcpProvider = "antigravity" | "dsh";
 
 type JsonRpcMessage = {
   jsonrpc?: string;
@@ -16,7 +50,8 @@ type JsonRpcMessage = {
   error?: { code?: number; message?: string };
 };
 
-type AcpModel = { modelId: string; name: string; description?: string };
+export type AcpModel = { modelId: string; name: string; description?: string };
+export type AcpThoughtOption = { reasoningEffort: string; description: string };
 type AcpPermissionOption = { optionId: string; name?: string; kind?: string };
 type AcpCommand = { name: string; description?: string };
 
@@ -35,6 +70,7 @@ type BridgeSession = {
   updatedAt: number;
   createdAt: number;
   model: string;
+  effort?: string;
   modeId: string;
   sandbox: string;
   approvalPolicy: string;
@@ -87,6 +123,93 @@ export function parseAgyModelsOutput(output: string): AcpModel[] {
     models.push({ modelId, name });
   }
   return models;
+}
+
+export function parseAcpConfigOptions(configOptions: unknown): {
+  modelConfigId?: string;
+  currentModelId?: string;
+  models: AcpModel[];
+  thoughtConfigId?: string;
+  defaultEffort?: string;
+  efforts: AcpThoughtOption[];
+} {
+  const result: {
+    modelConfigId?: string;
+    currentModelId?: string;
+    models: AcpModel[];
+    thoughtConfigId?: string;
+    defaultEffort?: string;
+    efforts: AcpThoughtOption[];
+  } = { models: [], efforts: [] };
+  if (!Array.isArray(configOptions)) return result;
+
+  for (const raw of configOptions) {
+    if (!raw || typeof raw !== "object") continue;
+    const opt = raw as Record<string, unknown>;
+    const id = typeof opt.id === "string" ? opt.id : "";
+    const category = typeof opt.category === "string" ? opt.category : "";
+    const options = Array.isArray(opt.options) ? opt.options : [];
+
+    if (category === "model" || id === "model") {
+      result.modelConfigId = id || "model";
+      if (typeof opt.currentValue === "string" && opt.currentValue) {
+        result.currentModelId = opt.currentValue;
+      }
+      const seen = new Set<string>();
+      for (const item of options) {
+        if (!item || typeof item !== "object") continue;
+        const entry = item as Record<string, unknown>;
+        if (Array.isArray(entry.options)) {
+          const groupLabel = typeof entry.name === "string" && entry.name.trim()
+            ? entry.name.trim()
+            : typeof entry.group === "string"
+              ? entry.group
+              : "";
+          for (const nested of entry.options) {
+            if (!nested || typeof nested !== "object") continue;
+            const leaf = nested as Record<string, unknown>;
+            const value = typeof leaf.value === "string" ? leaf.value : "";
+            if (!value || seen.has(value)) continue;
+            seen.add(value);
+            const leafName = typeof leaf.name === "string" && leaf.name.trim() ? leaf.name.trim() : value;
+            result.models.push({
+              modelId: value,
+              name: groupLabel ? `${groupLabel} · ${leafName}` : leafName,
+              description: typeof leaf.description === "string" ? leaf.description : undefined,
+            });
+          }
+        } else if (typeof entry.value === "string" && entry.value) {
+          if (seen.has(entry.value)) continue;
+          seen.add(entry.value);
+          result.models.push({
+            modelId: entry.value,
+            name: typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : entry.value,
+            description: typeof entry.description === "string" ? entry.description : undefined,
+          });
+        }
+      }
+    } else if (category === "thought_level" || id === "reasoning_effort" || id === "thought_level") {
+      result.thoughtConfigId = id || "reasoning_effort";
+      if (typeof opt.currentValue === "string" && opt.currentValue) {
+        result.defaultEffort = opt.currentValue;
+      }
+      for (const item of options) {
+        if (!item || typeof item !== "object") continue;
+        const entry = item as Record<string, unknown>;
+        const value = typeof entry.value === "string" ? entry.value : "";
+        if (!value) continue;
+        result.efforts.push({
+          reasoningEffort: value,
+          description: typeof entry.description === "string" && entry.description
+            ? entry.description
+            : typeof entry.name === "string"
+              ? entry.name
+              : value,
+        });
+      }
+    }
+  }
+  return result;
 }
 
 export function mapPermissionsToAcpMode(sandbox?: string | null, approvalPolicy?: string | null, collabMode?: string): string {
@@ -218,7 +341,7 @@ export function mapAcpToolCallToCodexItem(update: Record<string, unknown>, exist
   return {
     type: "mcpToolCall",
     id,
-    tool: name || title || "Antigravity Tool",
+    tool: name || title || "ACP Tool",
     output: outputText || (typeof existing?.output === "string" ? existing.output : title),
     status,
     startedAtMs,
@@ -246,7 +369,7 @@ export function mapAcpUsageToCodexTokenUsage(update: Record<string, unknown>): R
   };
 }
 
-function isoToUnixSeconds(value: unknown): number {
+function isoToUnixSeconds(value: unknown, fallback = Math.floor(Date.now() / 1000)): number {
   if (typeof value === "number" && Number.isFinite(value)) {
     return value > 10_000_000_000 ? Math.floor(value / 1000) : Math.floor(value);
   }
@@ -254,7 +377,14 @@ function isoToUnixSeconds(value: unknown): number {
     const parsed = Date.parse(value);
     if (!Number.isNaN(parsed)) return Math.floor(parsed / 1000);
   }
-  return Math.floor(Date.now() / 1000);
+  return fallback;
+}
+
+function fallbackSessionTitle(provider: AcpProvider, sessionId: string, cwd?: string): string {
+  const prefix = provider === "dsh" ? "DSH" : "Antigravity";
+  const folder = cwd ? cwd.split(/[\\/]/).filter(Boolean).pop() : "";
+  const shortId = sessionId.replace(/^session-/, "").slice(0, 8);
+  return folder ? `${prefix} · ${folder} (${shortId})` : `${prefix} 会话 (${shortId})`;
 }
 
 export class AgyAcpBridge {
@@ -265,30 +395,59 @@ export class AgyAcpBridge {
   private clientWaiters = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
   private sessions = new Map<string, BridgeSession>();
   private availableModels: AcpModel[] = [];
-  private defaultModelId = "gemini-4-neon-high";
+  private defaultModelId = "";
+  private hasLegacyModelsApi = false;
+  private modelConfigId?: string;
+  private thoughtConfigId?: string;
+  private defaultEffort?: string;
+  private supportedEfforts: AcpThoughtOption[] = [];
   private availableCommands: AcpCommand[] = [];
+  private agentName = "";
   private agentVersion = "unknown";
+  private supportsLoadSession = false;
+  private supportsResumeSession = false;
+  private supportsCloseSession = false;
+  private supportsForkSession = false;
+  private supportsImages = true;
+  private supportsAudio = true;
   private initialized = false;
-  private stopping = false;
   private meta: PersistedMeta = structuredClone(DEFAULT_META);
   private metaLoaded = false;
 
   constructor(
     private readonly options: {
+      provider?: AcpProvider;
       agyCommand?: string;
+      acpArgs?: string[];
       dataDir?: string;
       env?: NodeJS.ProcessEnv;
       writeClient: (message: Record<string, unknown>) => void;
     },
   ) {}
 
-  private get agyCommand(): string {
-    return this.options.agyCommand ?? process.env.CODEX_AGY_COMMAND ?? "agy";
+  private get provider(): AcpProvider {
+    if (this.options.provider) return this.options.provider;
+    return process.env.CODEX_ACP_PROVIDER === "dsh" ? "dsh" : "antigravity";
+  }
+
+  private get providerLabel(): string {
+    return this.provider === "dsh" ? "DSH" : "Antigravity";
+  }
+
+  private get command(): string {
+    if (this.options.agyCommand) return this.options.agyCommand;
+    if (this.provider === "dsh") return process.env.CODEX_DSH_COMMAND ?? "dsh";
+    return process.env.CODEX_AGY_COMMAND ?? "agy";
+  }
+
+  private get acpArgs(): string[] {
+    if (this.options.acpArgs) return this.options.acpArgs;
+    return this.provider === "dsh" ? ["--profile", "acp"] : ["acp", "--stdio"];
   }
 
   private get metaPath(): string {
     const dir = this.options.dataDir ?? process.env.CODEX_CONSOLE_DATA_DIR ?? path.join(os.homedir(), ".local", "state", "codex-console");
-    return path.join(dir, "antigravity-meta.json");
+    return path.join(dir, `${this.provider}-meta.json`);
   }
 
   private async loadMeta(): Promise<void> {
@@ -317,11 +476,10 @@ export class AgyAcpBridge {
   private async ensureAcp(): Promise<void> {
     if (this.child && !this.child.killed && this.initialized) return;
     const env = this.options.env ?? process.env;
-    const spec = resolveCommandForSpawn(this.agyCommand, ["acp", "--stdio"], env);
+    const spec = resolveAcpSpawn(this.command, this.acpArgs, env);
     const child = spawn(spec.command, spec.args, {
-      env,
+      env: spec.env,
       windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments,
     });
     this.child = child;
     const reader = new CodexJsonlReader((line) => this.handleAcpLine(line), () => {});
@@ -336,26 +494,38 @@ export class AgyAcpBridge {
       if (this.child !== child) return;
       this.child = null;
       this.initialized = false;
-      this.rejectAcpWaiters(new Error(`agy acp exited (${code ?? signal ?? "unknown"})`));
+      this.rejectAcpWaiters(new Error(`${this.providerLabel} ACP exited (${code ?? signal ?? "unknown"})`));
     });
     const initResult = await this.requestAcp("initialize", {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: "codex-console-agy-bridge", version: "0.1.0" },
-    }, 20000) as Record<string, unknown>;
+      clientInfo: { name: `codex-console-${this.provider}-bridge`, version: "0.1.0" },
+    }, 30000) as Record<string, unknown>;
     const info = initResult.agentInfo && typeof initResult.agentInfo === "object" ? initResult.agentInfo as Record<string, unknown> : {};
-    this.agentVersion = typeof info.version === "string" ? info.version : "1.0.0";
+    this.agentName = typeof info.name === "string" && info.name ? info.name : `${this.provider}-acp`;
+    this.agentVersion = typeof info.version === "string" && info.version ? info.version : "1.0.0";
+    const caps = initResult.agentCapabilities && typeof initResult.agentCapabilities === "object"
+      ? initResult.agentCapabilities as Record<string, unknown>
+      : {};
+    const sessionCaps = (caps.sessionCapabilities ?? caps.session_capabilities ?? {}) as Record<string, unknown>;
+    const promptCaps = (caps.promptCapabilities ?? {}) as Record<string, unknown>;
+    this.supportsLoadSession = Boolean(caps.loadSession || caps.load_session || sessionCaps.load);
+    this.supportsResumeSession = Boolean(sessionCaps.resume);
+    this.supportsCloseSession = Boolean(sessionCaps.close);
+    this.supportsForkSession = Boolean(sessionCaps.fork);
+    this.supportsImages = promptCaps.image !== false;
+    this.supportsAudio = promptCaps.audio !== false;
     this.initialized = true;
   }
 
   private requestAcp(method: string, params: Record<string, unknown>, timeoutMs = 120000): Promise<unknown> {
     const child = this.child;
-    if (!child?.stdin.writable) return Promise.reject(new Error("Antigravity ACP server is not running"));
+    if (!child?.stdin.writable) return Promise.reject(new Error(`${this.providerLabel} ACP server is not running`));
     const id = this.acpNextId++;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.acpWaiters.delete(id);
-        reject(new Error(`Antigravity ACP timeout: ${method}`));
+        reject(new Error(`${this.providerLabel} ACP timeout: ${method}`));
       }, timeoutMs);
       this.acpWaiters.set(id, { resolve, reject, timer });
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
@@ -399,7 +569,6 @@ export class AgyAcpBridge {
   }
 
   async stop(): Promise<void> {
-    this.stopping = true;
     const child = this.child;
     this.child = null;
     this.initialized = false;
@@ -418,14 +587,13 @@ export class AgyAcpBridge {
     }
   }
 
-  private async fetchModelsViaCli(): Promise<AcpModel[]> {
+  private async fetchAgyModelsViaCli(): Promise<AcpModel[]> {
     const env = this.options.env ?? process.env;
-    const spec = resolveCommandForSpawn(this.agyCommand, ["models"], env);
+    const spec = resolveAcpSpawn(this.command, ["models"], env);
     return new Promise((resolve) => {
       const child = spawn(spec.command, spec.args, {
-        env,
+        env: spec.env,
         windowsHide: true,
-        windowsVerbatimArguments: spec.windowsVerbatimArguments,
       });
       let out = "";
       const timer = setTimeout(() => {
@@ -439,12 +607,45 @@ export class AgyAcpBridge {
     });
   }
 
+  private async discoverConfigModels(): Promise<void> {
+    if (this.provider === "antigravity") {
+      this.availableModels = await this.fetchAgyModelsViaCli();
+      return;
+    }
+    // For ACP servers exposing models only via configOptions (such as DSH),
+    // prefer resuming an existing session + closing it so we do not create a stray session.
+    const listed = await this.requestAcp("session/list", {}, 20000)
+      .catch(() => ({ sessions: [] })) as { sessions?: Array<Record<string, unknown>> };
+    const existing = Array.isArray(listed.sessions) ? listed.sessions[0] : undefined;
+    if (existing && typeof existing.sessionId === "string" && this.supportsResumeSession) {
+      const cwd = typeof existing.cwd === "string" && existing.cwd ? existing.cwd : process.cwd();
+      const resumed = await this.requestAcp("session/resume", {
+        sessionId: existing.sessionId,
+        cwd,
+        mcpServers: [],
+      }, 20000).catch(() => null) as Record<string, unknown> | null;
+      if (resumed) {
+        this.ingestSessionMetadata(resumed);
+        if (this.supportsCloseSession) {
+          await this.requestAcp("session/close", { sessionId: existing.sessionId }, 10000).catch(() => {});
+        }
+        if (this.availableModels.length) return;
+      }
+    }
+    const created = await this.requestAcp("session/new", { cwd: process.cwd(), mcpServers: [] }, 25000) as Record<string, unknown>;
+    this.ingestSessionMetadata(created);
+    if (typeof created.sessionId === "string" && this.supportsCloseSession) {
+      await this.requestAcp("session/close", { sessionId: created.sessionId }, 10000).catch(() => {});
+    }
+  }
+
   private ingestSessionMetadata(result: Record<string, unknown>): void {
     const models = result.models && typeof result.models === "object" ? result.models as Record<string, unknown> : undefined;
     if (typeof models?.currentModelId === "string" && models.currentModelId) {
       this.defaultModelId = models.currentModelId;
     }
     if (Array.isArray(models?.availableModels) && models.availableModels.length > 0) {
+      this.hasLegacyModelsApi = true;
       this.availableModels = models.availableModels
         .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object")
         .map((entry) => ({
@@ -454,6 +655,52 @@ export class AgyAcpBridge {
         }))
         .filter((entry) => Boolean(entry.modelId));
     }
+
+    const parsedConfig = parseAcpConfigOptions(result.configOptions);
+    if (parsedConfig.modelConfigId) this.modelConfigId = parsedConfig.modelConfigId;
+    if (parsedConfig.thoughtConfigId) this.thoughtConfigId = parsedConfig.thoughtConfigId;
+    if (parsedConfig.defaultEffort) this.defaultEffort = parsedConfig.defaultEffort;
+    if (parsedConfig.efforts.length > 0) this.supportedEfforts = parsedConfig.efforts;
+    if (!this.hasLegacyModelsApi && parsedConfig.models.length > 0) {
+      this.availableModels = parsedConfig.models;
+      if (parsedConfig.currentModelId) this.defaultModelId = parsedConfig.currentModelId;
+    }
+  }
+
+  private async applyModel(sessionId: string, modelId: string): Promise<void> {
+    if (!this.hasLegacyModelsApi && this.modelConfigId) {
+      const updated = await this.requestAcp("session/set_config_option", {
+        sessionId,
+        configId: this.modelConfigId,
+        value: modelId,
+      }, 15000) as Record<string, unknown>;
+      if (updated) this.ingestSessionMetadata(updated);
+      return;
+    }
+    try {
+      await this.requestAcp("session/set_model", { sessionId, modelId }, 15000);
+    } catch (error) {
+      if (this.modelConfigId) {
+        const updated = await this.requestAcp("session/set_config_option", {
+          sessionId,
+          configId: this.modelConfigId,
+          value: modelId,
+        }, 15000) as Record<string, unknown>;
+        if (updated) this.ingestSessionMetadata(updated);
+        return;
+      }
+      throw error;
+    }
+  }
+
+  private async applyEffort(sessionId: string, effort: string): Promise<void> {
+    if (!this.thoughtConfigId) return;
+    const updated = await this.requestAcp("session/set_config_option", {
+      sessionId,
+      configId: this.thoughtConfigId,
+      value: effort,
+    }, 15000).catch(() => null) as Record<string, unknown> | null;
+    if (updated) this.ingestSessionMetadata(updated);
   }
 
   private getOrCreateSession(sessionId: string, seed?: Partial<BridgeSession>): BridgeSession {
@@ -463,10 +710,11 @@ export class AgyAcpBridge {
       session = {
         id: sessionId,
         cwd: seed?.cwd ?? process.cwd(),
-        title: seed?.title ?? this.meta.titles[sessionId] ?? "Antigravity 会话",
+        title: seed?.title ?? this.meta.titles[sessionId] ?? fallbackSessionTitle(this.provider, sessionId, seed?.cwd),
         updatedAt: seed?.updatedAt ?? now,
         createdAt: seed?.createdAt ?? now,
         model: seed?.model ?? this.defaultModelId,
+        effort: seed?.effort ?? this.defaultEffort,
         modeId: seed?.modeId ?? "default",
         sandbox: seed?.sandbox ?? "workspace-write",
         approvalPolicy: seed?.approvalPolicy ?? "on-request",
@@ -482,6 +730,7 @@ export class AgyAcpBridge {
       if (seed.title && !this.meta.titles[sessionId]) session.title = seed.title;
       if (seed.updatedAt) session.updatedAt = seed.updatedAt;
       if (seed.model) session.model = seed.model;
+      if (seed.effort) session.effort = seed.effort;
       if (seed.modeId) session.modeId = seed.modeId;
     }
     return session;
@@ -503,7 +752,8 @@ export class AgyAcpBridge {
       updatedAt: session.updatedAt,
       status,
       model: session.model,
-      modelProvider: "antigravity",
+      modelProvider: this.provider,
+      ...(session.effort ? { effort: session.effort } : {}),
       approvalPolicy: session.approvalPolicy,
       sandbox: sandboxPolicyFromName(session.sandbox),
       ...(includeTurns ? { turns: session.turns } : {}),
@@ -513,7 +763,8 @@ export class AgyAcpBridge {
   private runtimeSettingsPayload(session: BridgeSession): Record<string, unknown> {
     return {
       model: session.model,
-      modelProvider: "antigravity",
+      modelProvider: this.provider,
+      ...(session.effort ? { effort: session.effort } : {}),
       approvalPolicy: session.approvalPolicy,
       sandbox: sandboxPolicyFromName(session.sandbox),
       collaborationMode: { mode: session.modeId === "plan" ? "plan" : "default" },
@@ -533,7 +784,7 @@ export class AgyAcpBridge {
       if (!waiter) return;
       clearTimeout(waiter.timer);
       this.acpWaiters.delete(numericId);
-      if (message.error) waiter.reject(new Error(message.error.message ?? "Antigravity ACP error"));
+      if (message.error) waiter.reject(new Error(message.error.message ?? `${this.providerLabel} ACP error`));
       else waiter.resolve(message.result);
       return;
     }
@@ -554,7 +805,7 @@ export class AgyAcpBridge {
     const kind = String(toolCall.kind ?? "");
     const rawInput = (toolCall.rawInput ?? toolCall.args ?? {}) as Record<string, unknown>;
     const command = typeof rawInput.CommandLine === "string" ? rawInput.CommandLine : typeof rawInput.command === "string" ? rawInput.command : undefined;
-    const title = typeof toolCall.title === "string" ? toolCall.title : typeof toolCall.name === "string" ? toolCall.name : "Antigravity 操作确认";
+    const title = typeof toolCall.title === "string" ? toolCall.title : typeof toolCall.name === "string" ? toolCall.name : `${this.providerLabel} 操作确认`;
     const isEdit = kind === "edit";
     const method = isEdit ? "item/fileChange/requestApproval" : "item/commandExecution/requestApproval";
     const codexParams: Record<string, unknown> = {
@@ -589,6 +840,11 @@ export class AgyAcpBridge {
         .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object")
         .map((entry) => ({ name: String(entry.name ?? ""), description: typeof entry.description === "string" ? entry.description : undefined }))
         .filter((entry) => Boolean(entry.name));
+      return;
+    }
+
+    if (kind === "config_option_update") {
+      this.ingestSessionMetadata(update);
       return;
     }
 
@@ -627,7 +883,6 @@ export class AgyAcpBridge {
       return;
     }
 
-    // Replaying historical messages during session/load: populate session.turns without live deltas.
     if (session.loading) {
       this.appendHistoryReplayUpdate(session, kind, update);
       return;
@@ -640,7 +895,7 @@ export class AgyAcpBridge {
       const text = extractTextContent(update.content);
       if (!text) return;
       if (!session.streamReasoningId) {
-        session.streamReasoningId = `agy-reason-${randomUUID()}`;
+        session.streamReasoningId = `acp-reason-${randomUUID()}`;
         const item = { type: "reasoning", id: session.streamReasoningId, text: "", startedAtMs: Date.now() };
         currentTurn?.items.push(item);
         this.emitClient("item/started", { threadId: sessionId, turnId, item });
@@ -656,7 +911,7 @@ export class AgyAcpBridge {
       if (!text) return;
       this.finishStreamingReasoning(session, turnId, currentTurn);
       if (!session.streamAgentId) {
-        session.streamAgentId = typeof update.messageId === "string" && update.messageId ? `${turnId ?? "t"}-${update.messageId}` : `agy-msg-${randomUUID()}`;
+        session.streamAgentId = typeof update.messageId === "string" && update.messageId ? `${turnId ?? "t"}-${update.messageId}` : `acp-msg-${randomUUID()}`;
         const item = { type: "agentMessage", id: session.streamAgentId, text: "", startedAtMs: Date.now() };
         currentTurn?.items.push(item);
         this.emitClient("item/started", { threadId: sessionId, turnId, item });
@@ -694,7 +949,7 @@ export class AgyAcpBridge {
     const ensureTurn = (): BridgeTurn => {
       let turn = session.turns.at(-1);
       if (!turn) {
-        turn = { id: `agy-turn-${session.turns.length + 1}`, status: "completed", startedAt: session.updatedAt, items: [] };
+        turn = { id: `acp-turn-${session.turns.length + 1}`, status: "completed", startedAt: session.updatedAt, items: [] };
         session.turns.push(turn);
       }
       return turn;
@@ -708,10 +963,10 @@ export class AgyAcpBridge {
         lastItem.content = [{ type: "text", text: `${extractTextContent(lastItem.content)}${text}` }];
       } else {
         session.turns.push({
-          id: `agy-turn-${session.turns.length + 1}`,
+          id: `acp-turn-${session.turns.length + 1}`,
           status: "completed",
           startedAt: session.updatedAt,
-          items: [{ type: "userMessage", id: `agy-u-${session.turns.length + 1}`, content: [{ type: "text", text }] }],
+          items: [{ type: "userMessage", id: `acp-u-${session.turns.length + 1}`, content: [{ type: "text", text }] }],
         });
       }
       return;
@@ -722,7 +977,7 @@ export class AgyAcpBridge {
       const turn = ensureTurn();
       const lastItem = turn.items.at(-1);
       if (lastItem?.type === "reasoning") lastItem.text = `${String(lastItem.text ?? "")}${text}`;
-      else turn.items.push({ type: "reasoning", id: `agy-r-${turn.items.length + 1}`, text });
+      else turn.items.push({ type: "reasoning", id: `acp-r-${turn.items.length + 1}`, text });
       return;
     }
     if (kind === "agent_message_chunk") {
@@ -731,12 +986,12 @@ export class AgyAcpBridge {
       const turn = ensureTurn();
       const lastItem = turn.items.at(-1);
       if (lastItem?.type === "agentMessage") lastItem.text = `${String(lastItem.text ?? "")}${text}`;
-      else turn.items.push({ type: "agentMessage", id: `agy-a-${turn.items.length + 1}`, text, phase: "final_answer" });
+      else turn.items.push({ type: "agentMessage", id: `acp-a-${turn.items.length + 1}`, text, phase: "final_answer" });
       return;
     }
     if (kind === "tool_call" || kind === "tool_call_update") {
       const turn = ensureTurn();
-      const toolCallId = String(update.toolCallId ?? `agy-t-${turn.items.length + 1}`);
+      const toolCallId = String(update.toolCallId ?? `acp-t-${turn.items.length + 1}`);
       const existing = turn.items.find((entry) => entry.id === toolCallId);
       const mapped = mapAcpToolCallToCodexItem(update, existing);
       if (existing) Object.assign(existing, mapped);
@@ -769,32 +1024,39 @@ export class AgyAcpBridge {
     if (!session) {
       const listed = await this.requestAcp("session/list", {}, 30000) as { sessions?: Array<Record<string, unknown>> };
       const match = listed.sessions?.find((entry) => entry.sessionId === sessionId);
-      if (!match) throw new Error("Antigravity 会话不存在");
+      if (!match) throw new Error("线程不存在");
+      const cwd = typeof match.cwd === "string" ? match.cwd : process.cwd();
       session = this.getOrCreateSession(sessionId, {
-        cwd: typeof match.cwd === "string" ? match.cwd : process.cwd(),
-        title: typeof match.title === "string" && match.title ? match.title : "Antigravity 会话",
+        cwd,
+        title: typeof match.title === "string" && match.title ? match.title : fallbackSessionTitle(this.provider, sessionId, cwd),
         updatedAt: isoToUnixSeconds(match.updatedAt),
         createdAt: isoToUnixSeconds(match.updatedAt),
       });
     }
     if (!session.loaded) {
       session.loading = true;
-      session.turns = [];
+      if (this.supportsLoadSession) session.turns = [];
       try {
-        const result = await this.requestAcp("session/load", {
-          sessionId: session.id,
-          cwd: session.cwd,
-          mcpServers: [],
-        }, 60000) as Record<string, unknown>;
-        this.ingestSessionMetadata(result);
-        const models = result.models && typeof result.models === "object" ? result.models as Record<string, unknown> : undefined;
-        const modes = result.modes && typeof result.modes === "object" ? result.modes as Record<string, unknown> : undefined;
-        if (typeof models?.currentModelId === "string") session.model = models.currentModelId;
-        if (typeof modes?.currentModeId === "string") {
-          session.modeId = modes.currentModeId;
-          const mapped = mapAcpModeToSandboxAndApproval(session.modeId);
-          session.sandbox = mapped.sandbox;
-          session.approvalPolicy = mapped.approvalPolicy;
+        const rpcMethod = this.supportsLoadSession ? "session/load" : this.supportsResumeSession ? "session/resume" : null;
+        if (rpcMethod) {
+          const result = await this.requestAcp(rpcMethod, {
+            sessionId: session.id,
+            cwd: session.cwd,
+            mcpServers: [],
+          }, 60000) as Record<string, unknown>;
+          this.ingestSessionMetadata(result);
+          const models = result.models && typeof result.models === "object" ? result.models as Record<string, unknown> : undefined;
+          const modes = result.modes && typeof result.modes === "object" ? result.modes as Record<string, unknown> : undefined;
+          const cfg = parseAcpConfigOptions(result.configOptions);
+          if (typeof models?.currentModelId === "string") session.model = models.currentModelId;
+          else if (cfg.currentModelId) session.model = cfg.currentModelId;
+          if (cfg.defaultEffort) session.effort = cfg.defaultEffort;
+          if (typeof modes?.currentModeId === "string") {
+            session.modeId = modes.currentModeId;
+            const mapped = mapAcpModeToSandboxAndApproval(session.modeId);
+            session.sandbox = mapped.sandbox;
+            session.approvalPolicy = mapped.approvalPolicy;
+          }
         }
         session.loaded = true;
       } finally {
@@ -813,20 +1075,28 @@ export class AgyAcpBridge {
       if (entry.type === "text" && typeof entry.text === "string" && entry.text) {
         blocks.push({ type: "text", text: entry.text });
       } else if (entry.type === "localImage" && typeof entry.path === "string") {
-        try {
-          const data = (await readFile(entry.path)).toString("base64");
-          const ext = path.extname(entry.path).toLowerCase();
-          blocks.push({ type: "image", mimeType: IMAGE_MIMES[ext] ?? "image/png", data });
-        } catch {
-          blocks.push({ type: "text", text: `[无法读取图片附件: ${entry.path}]` });
+        if (this.supportsImages) {
+          try {
+            const data = (await readFile(entry.path)).toString("base64");
+            const ext = path.extname(entry.path).toLowerCase();
+            blocks.push({ type: "image", mimeType: IMAGE_MIMES[ext] ?? "image/png", data });
+          } catch {
+            blocks.push({ type: "text", text: `[无法读取图片附件: ${entry.path}]` });
+          }
+        } else {
+          blocks.push({ type: "text", text: `图片文件路径: ${entry.path}` });
         }
       } else if (entry.type === "localAudio" && typeof entry.path === "string") {
-        try {
-          const data = (await readFile(entry.path)).toString("base64");
-          const ext = path.extname(entry.path).toLowerCase();
-          blocks.push({ type: "audio", mimeType: AUDIO_MIMES[ext] ?? "audio/mpeg", data });
-        } catch {
-          blocks.push({ type: "text", text: `[无法读取音频附件: ${entry.path}]` });
+        if (this.supportsAudio) {
+          try {
+            const data = (await readFile(entry.path)).toString("base64");
+            const ext = path.extname(entry.path).toLowerCase();
+            blocks.push({ type: "audio", mimeType: AUDIO_MIMES[ext] ?? "audio/mpeg", data });
+          } catch {
+            blocks.push({ type: "text", text: `[无法读取音频附件: ${entry.path}]` });
+          }
+        } else {
+          blocks.push({ type: "text", text: `音频文件路径: ${entry.path}` });
         }
       } else if (entry.type === "mention" && typeof entry.path === "string") {
         blocks.push({ type: "text", text: `附加文件参考: ${entry.path}` });
@@ -854,12 +1124,12 @@ export class AgyAcpBridge {
       return;
     }
     if (!message.method) return;
-    if (message.id === undefined) return; // notifications such as "initialized"
+    if (message.id === undefined) return;
     try {
       const result = await this.handleRpc(message.method, message.params ?? {});
       this.options.writeClient({ id: message.id, result: result ?? {} });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : "Antigravity 请求失败";
+      const msg = error instanceof Error ? error.message : `${this.providerLabel} 请求失败`;
       this.options.writeClient({ id: message.id, error: { code: -32000, message: msg } });
     }
   }
@@ -869,16 +1139,18 @@ export class AgyAcpBridge {
 
     if (method === "initialize") {
       await this.ensureAcp();
+      const slug = this.provider === "dsh" ? "dsh-acp" : "antigravity-acp";
       return {
-        userAgent: `antigravity-acp/${this.agentVersion}`,
+        userAgent: `${slug}/${this.agentVersion}`,
         version: this.agentVersion,
+        agentName: this.agentName,
       };
     }
 
     if (method === "account/read") {
       await this.ensureAcp();
       return {
-        account: { type: "antigravity" },
+        account: { type: this.provider },
         requiresOpenaiAuth: false,
       };
     }
@@ -886,16 +1158,21 @@ export class AgyAcpBridge {
     if (method === "model/list") {
       await this.ensureAcp();
       if (!this.availableModels.length) {
-        this.availableModels = await this.fetchModelsViaCli();
+        await this.discoverConfigModels();
       }
+      const modalities: Array<"text" | "image" | "audio"> = ["text"];
+      if (this.supportsImages) modalities.push("image");
+      if (this.supportsAudio) modalities.push("audio");
+      const defaultDescription = this.provider === "dsh" ? "DeepSeek Harness 模型" : "Google Antigravity 模型";
       const data = this.availableModels.map((entry, idx) => ({
         id: entry.modelId,
         model: entry.modelId,
         displayName: entry.name,
-        description: entry.description ?? "Google Antigravity 模型",
+        description: entry.description ?? defaultDescription,
         isDefault: entry.modelId === this.defaultModelId || (idx === 0 && !this.availableModels.some((m) => m.modelId === this.defaultModelId)),
-        inputModalities: ["text", "image", "audio"],
-        supportedReasoningEfforts: [],
+        inputModalities: modalities,
+        supportedReasoningEfforts: this.supportedEfforts,
+        ...(this.defaultEffort ? { defaultReasoningEffort: this.defaultEffort } : {}),
         serviceTiers: [],
       }));
       return { data, nextCursor: null };
@@ -911,15 +1188,18 @@ export class AgyAcpBridge {
       const search = typeof params.searchTerm === "string" ? params.searchTerm.trim().toLowerCase() : "";
       const seen = new Set<string>();
       const summaries: Array<Record<string, unknown>> = [];
+      const baseTime = Math.floor(Date.now() / 1000);
 
-      for (const item of remoteList) {
+      for (let i = 0; i < remoteList.length; i++) {
+        const item = remoteList[i]!;
         const id = typeof item.sessionId === "string" ? item.sessionId : "";
         if (!id || seen.has(id)) continue;
         seen.add(id);
+        const cwd = typeof item.cwd === "string" ? item.cwd : process.cwd();
         const session = this.getOrCreateSession(id, {
-          cwd: typeof item.cwd === "string" ? item.cwd : process.cwd(),
-          title: typeof item.title === "string" && item.title ? item.title : "Antigravity 会话",
-          updatedAt: isoToUnixSeconds(item.updatedAt),
+          cwd,
+          title: typeof item.title === "string" && item.title ? item.title : fallbackSessionTitle(this.provider, id, cwd),
+          updatedAt: isoToUnixSeconds(item.updatedAt, baseTime - i),
         });
         if (archivedSet.has(id) !== wantArchived) continue;
         const summary = this.sessionSummaryRaw(session, false);
@@ -949,12 +1229,15 @@ export class AgyAcpBridge {
       const result = await this.requestAcp("session/new", { cwd, mcpServers: [] }, 30000) as Record<string, unknown>;
       this.ingestSessionMetadata(result);
       const sessionId = String(result.sessionId ?? "");
-      if (!sessionId) throw new Error("Antigravity 未返回会话 ID");
+      if (!sessionId) throw new Error(`${this.providerLabel} 未返回会话 ID`);
 
       const models = result.models && typeof result.models === "object" ? result.models as Record<string, unknown> : undefined;
-      let activeModel = typeof models?.currentModelId === "string" ? models.currentModelId : this.defaultModelId;
+      const parsedCfg = parseAcpConfigOptions(result.configOptions);
+      let activeModel = typeof models?.currentModelId === "string"
+        ? models.currentModelId
+        : parsedCfg.currentModelId ?? this.defaultModelId;
       if (requestedModel && requestedModel !== activeModel) {
-        await this.requestAcp("session/set_model", { sessionId, modelId: requestedModel }, 15000);
+        await this.applyModel(sessionId, requestedModel);
         activeModel = requestedModel;
       }
       const modeId = mapPermissionsToAcpMode(sandbox, approvalPolicy);
@@ -964,8 +1247,9 @@ export class AgyAcpBridge {
 
       const session = this.getOrCreateSession(sessionId, {
         cwd,
-        title: "新 Antigravity 会话",
+        title: `新 ${this.providerLabel} 会话`,
         model: activeModel,
+        effort: parsedCfg.defaultEffort ?? this.defaultEffort,
         modeId,
         sandbox,
         approvalPolicy,
@@ -987,9 +1271,10 @@ export class AgyAcpBridge {
         const listed = await this.requestAcp("session/list", {}, 30000) as { sessions?: Array<Record<string, unknown>> };
         const match = listed.sessions?.find((entry) => entry.sessionId === threadId);
         if (!match) throw new Error("线程不存在");
+        const cwd = typeof match.cwd === "string" ? match.cwd : process.cwd();
         const session = this.getOrCreateSession(threadId, {
-          cwd: typeof match.cwd === "string" ? match.cwd : process.cwd(),
-          title: typeof match.title === "string" && match.title ? match.title : "Antigravity 会话",
+          cwd,
+          title: typeof match.title === "string" && match.title ? match.title : fallbackSessionTitle(this.provider, threadId, cwd),
           updatedAt: isoToUnixSeconds(match.updatedAt),
         });
         return { thread: this.sessionSummaryRaw(session, false) };
@@ -1056,6 +1341,7 @@ export class AgyAcpBridge {
     }
 
     if (method === "thread/fork") {
+      if (!this.supportsForkSession) throw new Error(`${this.providerLabel} 当前版本不支持分支复制`);
       const threadId = String(params.threadId ?? "");
       const source = await this.ensureSessionLoaded(threadId);
       const result = await this.requestAcp("session/fork", {
@@ -1065,11 +1351,12 @@ export class AgyAcpBridge {
       }, 30000) as Record<string, unknown>;
       this.ingestSessionMetadata(result);
       const newId = String(result.sessionId ?? "");
-      if (!newId) throw new Error("Antigravity 未返回新分支 ID");
+      if (!newId) throw new Error(`${this.providerLabel} 未返回新分支 ID`);
       const forked = this.getOrCreateSession(newId, {
         cwd: source.cwd,
         title: `${source.title} (分支)`,
         model: source.model,
+        effort: source.effort,
         modeId: source.modeId,
         sandbox: source.sandbox,
         approvalPolicy: source.approvalPolicy,
@@ -1088,8 +1375,13 @@ export class AgyAcpBridge {
 
       const requestedModel = typeof params.model === "string" && params.model ? params.model : undefined;
       if (requestedModel && requestedModel !== session.model) {
-        await this.requestAcp("session/set_model", { sessionId: threadId, modelId: requestedModel }, 15000);
+        await this.applyModel(threadId, requestedModel);
         session.model = requestedModel;
+      }
+      const requestedEffort = typeof params.effort === "string" && params.effort ? params.effort : undefined;
+      if (requestedEffort && requestedEffort !== session.effort) {
+        await this.applyEffort(threadId, requestedEffort);
+        session.effort = requestedEffort;
       }
       const collab = params.collaborationMode && typeof params.collaborationMode === "object"
         ? params.collaborationMode as Record<string, unknown>
@@ -1101,7 +1393,7 @@ export class AgyAcpBridge {
         session.modeId = targetMode;
       }
 
-      const turnId = `agy-turn-${randomUUID()}`;
+      const turnId = `acp-turn-${randomUUID()}`;
       const promptBlocks = await this.buildAcpPromptBlocks(params.input);
       const userText = promptBlocks
         .filter((block) => block.type === "text" && typeof block.text === "string")
@@ -1109,7 +1401,7 @@ export class AgyAcpBridge {
         .join("\n");
       const userItem = {
         type: "userMessage",
-        id: `agy-user-${randomUUID()}`,
+        id: `acp-user-${randomUUID()}`,
         content: [{ type: "text", text: userText }],
         startedAtMs: Date.now(),
       };
@@ -1162,7 +1454,7 @@ export class AgyAcpBridge {
     if (method === "plugin/installed") return { marketplaces: [] };
     if (method === "hooks/list") return { data: [] };
 
-    throw new Error(`Antigravity 暂不支持操作: ${method}`);
+    throw new Error(`${this.providerLabel} 暂不支持操作: ${method}`);
   }
 
   private async runAcpPrompt(
@@ -1190,7 +1482,7 @@ export class AgyAcpBridge {
     } catch (error) {
       this.finishStreamingReasoning(session, turn.id, turn);
       this.finishStreamingAgent(session, turn.id, turn, false);
-      const message = error instanceof Error ? error.message : "Antigravity 执行失败";
+      const message = error instanceof Error ? error.message : `${this.providerLabel} 执行失败`;
       turn.status = "failed";
       turn.error = { message };
       session.activeTurnId = undefined;
@@ -1204,8 +1496,14 @@ export class AgyAcpBridge {
   }
 }
 
-export function startStdioBridge(): void {
+export function startStdioBridge(argv = process.argv.slice(2)): void {
+  const providerIdx = argv.indexOf("--provider");
+  const providerArg = providerIdx >= 0 ? argv[providerIdx + 1] : undefined;
+  const provider: AcpProvider =
+    providerArg === "dsh" || process.env.CODEX_ACP_PROVIDER === "dsh" ? "dsh" : "antigravity";
+
   const bridge = new AgyAcpBridge({
+    provider,
     writeClient(message) {
       process.stdout.write(JSON.stringify(message) + "\n");
     },

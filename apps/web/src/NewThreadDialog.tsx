@@ -36,6 +36,8 @@ export function NewThreadDialog({
   const officialSignedIn = profiles.status?.official.signedIn === true;
   const antigravity = profiles.status?.antigravity;
   const antigravitySignedIn = antigravity?.signedIn === true;
+  const dsh = profiles.status?.dsh;
+  const dshSignedIn = dsh?.signedIn === true;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const create = async () => {
@@ -82,6 +84,7 @@ export function NewThreadDialog({
                 <option value="api">API 账号</option>
                 <option value="official">官方账号</option>
                 <option value="antigravity">Gemini (反重力)</option>
+                <option value="dsh">DeepSeek (DSH)</option>
               </select>
             </label>
             {profile === "official" && <OfficialAccount profiles={profiles} />}
@@ -94,6 +97,18 @@ export function NewThreadDialog({
                     : !antigravity.configured
                       ? "未检测到本机 agy CLI。请安装 Antigravity CLI，或设置 CODEX_AGY_COMMAND 后重启服务。"
                       : "agy ACP 桥接尚未就绪，请确认已在终端运行 agy login 登录 Google 账号。"}
+                </small>
+              </div>
+            )}
+            {profile === "dsh" && !dshSignedIn && (
+              <div className="official-login-card" aria-label="DSH 状态">
+                <div><strong>DeepSeek Harness (DSH)</strong></div>
+                <small>
+                  {!dsh
+                    ? "正在检查本机 dsh 状态…"
+                    : !dsh.configured
+                      ? "未检测到本机 DeepSeek Harness (dsh)。请安装 DSH 或设置 CODEX_DSH_COMMAND 后重启服务。"
+                      : "dsh ACP 桥接尚未就绪，请确认本机 DeepSeek Harness 已登录并可正常使用。"}
                 </small>
               </div>
             )}
@@ -130,7 +145,8 @@ export function NewThreadDialog({
               !cwd.trim() ||
               busy ||
               (profile === "official" && !officialSignedIn) ||
-              (profile === "antigravity" && !antigravitySignedIn)
+              (profile === "antigravity" && !antigravitySignedIn) ||
+              (profile === "dsh" && !dshSignedIn)
             }
             onClick={() => void create()}
           >

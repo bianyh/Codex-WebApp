@@ -18,26 +18,27 @@ const cursorSchema = z.object({
   api: z.string().nullable(),
   official: z.string().nullable(),
   antigravity: z.string().nullable().optional(),
+  dsh: z.string().nullable().optional(),
 });
 type ProfileCursor = z.infer<typeof cursorSchema>;
 
 function decodeCursor(value?: string): Partial<ProfileCursor> {
   if (!value) return {};
-  if (!value.startsWith("profiles:")) return { api: value, official: null, antigravity: null };
+  if (!value.startsWith("profiles:")) return { api: value, official: null, antigravity: null, dsh: null };
   const raw = Buffer.from(value.slice("profiles:".length), "base64url").toString("utf8");
   return cursorSchema.parse(JSON.parse(raw));
 }
 
-function agyBridgeLaunch(): { command: string; args: string[] } {
+function acpBridgeLaunch(provider: "antigravity" | "dsh"): { command: string; args: string[] } {
   const selfPath = fileURLToPath(import.meta.url);
   const ext = path.extname(selfPath);
   const bridgePath = path.join(path.dirname(selfPath), `agyBridge${ext}`);
   if (ext === ".ts") {
     const req = createRequire(import.meta.url);
     const tsxUrl = pathToFileURL(req.resolve("tsx")).href;
-    return { command: process.execPath, args: ["--import", tsxUrl, bridgePath] };
+    return { command: process.execPath, args: ["--import", tsxUrl, bridgePath, "--provider", provider] };
   }
-  return { command: process.execPath, args: [bridgePath] };
+  return { command: process.execPath, args: [bridgePath, "--provider", provider] };
 }
 
 export function officialCodexEnvironment(base: NodeJS.ProcessEnv, home: string, proxyUrl: string): NodeJS.ProcessEnv {
@@ -74,8 +75,10 @@ export class CodexProfiles {
   readonly api: CodexProcess;
   readonly official: CodexProcess;
   readonly antigravity: CodexProcess;
+  readonly dsh: CodexProcess;
   readonly configured: boolean;
   readonly antigravityConfigured: boolean;
+  readonly dshConfigured: boolean;
   private readonly owners = new Map<string, CodexProfile>();
   private readonly metadata = new Map<string, Promise<ThreadSummary>>();
   private readonly listeners = new Set<(event: ConsoleEvent) => void>();
@@ -83,14 +86,15 @@ export class CodexProfiles {
   private startingLogin = false;
   private loginExpiry?: NodeJS.Timeout;
 
-  constructor(processes: { api?: CodexProcess; official?: CodexProcess; antigravity?: CodexProcess; restore?: (profile: CodexProfile, state: RuntimeState) => void } = {}) {
+  constructor(processes: { api?: CodexProcess; official?: CodexProcess; antigravity?: CodexProcess; dsh?: CodexProcess; restore?: (profile: CodexProfile, state: RuntimeState) => void } = {}) {
     const { officialCodexHome: home, officialProxyUrl: proxy } = config;
     const apiEnv = { ...process.env };
     delete apiEnv.CODEX_OFFICIAL_PROXY_URL;
     delete apiEnv.CODEX_OFFICIAL_HOME;
     delete apiEnv.CODEX_CONSOLE_RUNTIME_DIR;
     this.configured = Boolean(proxy.trim() || processes.official);
-    this.antigravityConfigured = Boolean(processes.antigravity || (!processes.api && !processes.official && config.agyEnabled));
+    this.antigravityConfigured = Boolean(processes.antigravity || (!processes.api && !processes.official && !processes.dsh && config.agyEnabled));
+    this.dshConfigured = Boolean(processes.dsh || (!processes.api && !processes.official && !processes.antigravity && config.dshEnabled));
     const remote = (profile: CodexProfile) => processes.restore ? {
       remote: profile,
       restored: (state: RuntimeState) => {
@@ -116,23 +120,33 @@ export class CodexProfiles {
       args: ["-c", 'model_provider="openai"', "-c", 'forced_login_method="chatgpt"', "-c", 'cli_auth_credentials_store="file"'],
       quiet: true,
     });
-    const agyLaunch = agyBridgeLaunch();
+    const agyLaunch = acpBridgeLaunch("antigravity");
     this.antigravity = processes.antigravity ?? new CodexProcess({
       ...remote("antigravity"),
       command: agyLaunch.command,
       args: agyLaunch.args,
       rawArgs: true,
-      environment: { ...apiEnv, CODEX_AGY_COMMAND: config.agyCommand, CODEX_CONSOLE_DATA_DIR: config.dataDir },
+      environment: { ...apiEnv, CODEX_ACP_PROVIDER: "antigravity", CODEX_AGY_COMMAND: config.agyCommand, CODEX_CONSOLE_DATA_DIR: config.dataDir },
+      quiet: true,
+    });
+    const dshLaunch = acpBridgeLaunch("dsh");
+    this.dsh = processes.dsh ?? new CodexProcess({
+      ...remote("dsh"),
+      command: dshLaunch.command,
+      args: dshLaunch.args,
+      rawArgs: true,
+      environment: { ...apiEnv, CODEX_ACP_PROVIDER: "dsh", CODEX_DSH_COMMAND: config.dshCommand, CODEX_CONSOLE_DATA_DIR: config.dataDir },
       quiet: true,
     });
     this.forwardEvents(this.api, "api");
     this.forwardEvents(this.official, "official");
     this.forwardEvents(this.antigravity, "antigravity");
+    this.forwardEvents(this.dsh, "dsh");
   }
 
   get version() { return this.api.version; }
   get capabilities() { return this.api.capabilities; }
-  get pids() { return [this.api.pid, this.official.pid, this.antigravity.pid]; }
+  get pids() { return [this.api.pid, this.official.pid, this.antigravity.pid, this.dsh.pid]; }
   get loginPending() { return this.startingLogin || Boolean(this.loginId); }
 
   private remember(thread: ThreadSummary, profile: CodexProfile): ThreadSummary {
@@ -182,26 +196,28 @@ export class CodexProfiles {
       this.api.start(),
       this.configured ? this.official.start() : undefined,
       this.antigravityConfigured ? this.antigravity.start().catch(() => undefined) : undefined,
+      this.dshConfigured ? this.dsh.start().catch(() => undefined) : undefined,
     ]);
   }
 
   async stop() {
     this.endLogin();
-    await Promise.all([this.api.stop(), this.official.stop(), this.antigravity.stop()]);
+    await Promise.all([this.api.stop(), this.official.stop(), this.antigravity.stop(), this.dsh.stop()]);
   }
 
   async status(profile: CodexProfile): Promise<ProfileStatus> {
     const unavailable = { available: false, signedIn: false };
     if (profile === "official" && !this.configured) return unavailable;
     if (profile === "antigravity" && !this.antigravityConfigured) return unavailable;
+    if (profile === "dsh" && !this.dshConfigured) return unavailable;
     try {
       const result = await this[profile].request("account/read", { refreshToken: false }, 8000) as {
         account?: { type?: string } | null; requiresOpenaiAuth?: boolean;
       };
       const signedIn = profile === "official"
         ? result.account?.type === "chatgpt"
-        : profile === "antigravity"
-          ? result.account?.type === "antigravity"
+        : profile === "antigravity" || profile === "dsh"
+          ? result.account?.type === profile
           : Boolean(result.account || result.requiresOpenaiAuth === false);
       return { available: true, signedIn };
     } catch { return unavailable; }
@@ -246,29 +262,46 @@ export class CodexProfiles {
     if (profile === "antigravity" && !(await this.status(profile)).signedIn) {
       throw new Error("Antigravity (agy) 未就绪，请先在终端运行 agy login 登录");
     }
+    if (profile === "dsh" && !(await this.status(profile)).signedIn) {
+      throw new Error("DeepSeek Harness (dsh) 未就绪，请确认本机已安装并登录 DSH");
+    }
   }
 
   async listThreadPage(input: Parameters<CodexProcess["listThreadPage"]>[0], options: { useStateDbOnly?: boolean } = {}) {
     const cursors = decodeCursor(input.cursor);
     const load = async (profile: CodexProfile) => {
       const cursor = cursors[profile];
-      if (cursor === null || (profile === "official" && !this.configured) || (profile === "antigravity" && !this.antigravityConfigured)) return null;
+      if (
+        cursor === null ||
+        (profile === "official" && !this.configured) ||
+        (profile === "antigravity" && !this.antigravityConfigured) ||
+        (profile === "dsh" && !this.dshConfigured)
+      ) return null;
       const page = await this[profile].listThreadPage({ ...input, cursor }, options);
       return { threads: page.threads.map((thread) => this.remember(thread, profile)), nextCursor: page.nextCursor };
     };
-    const [a, b, c] = await Promise.allSettled([load("api"), load("official"), load("antigravity")]);
+    const [a, b, c, d] = await Promise.allSettled([load("api"), load("official"), load("antigravity"), load("dsh")]);
     const api = a.status === "fulfilled" ? a.value : null;
     const official = b.status === "fulfilled" ? b.value : null;
     const antigravity = c.status === "fulfilled" ? c.value : null;
-    if (!api && !official && !antigravity) {
+    const dsh = d.status === "fulfilled" ? d.value : null;
+    if (!api && !official && !antigravity && !dsh) {
       if (a.status === "rejected") throw a.reason;
       if (b.status === "rejected") throw b.reason;
       if (c.status === "rejected") throw c.reason;
+      if (d.status === "rejected") throw d.reason;
     }
-    const threads = [...api?.threads ?? [], ...official?.threads ?? [], ...antigravity?.threads ?? []]
+    const threads = [...api?.threads ?? [], ...official?.threads ?? [], ...antigravity?.threads ?? [], ...dsh?.threads ?? []]
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
-    const next = { api: api?.nextCursor ?? null, official: official?.nextCursor ?? null, antigravity: antigravity?.nextCursor ?? null };
-    const nextCursor = next.api || next.official || next.antigravity ? "profiles:" + Buffer.from(JSON.stringify(next)).toString("base64url") : null;
+    const next = {
+      api: api?.nextCursor ?? null,
+      official: official?.nextCursor ?? null,
+      antigravity: antigravity?.nextCursor ?? null,
+      dsh: dsh?.nextCursor ?? null,
+    };
+    const nextCursor = next.api || next.official || next.antigravity || next.dsh
+      ? "profiles:" + Buffer.from(JSON.stringify(next)).toString("base64url")
+      : null;
     return { threads, nextCursor };
   }
 
@@ -288,6 +321,7 @@ export class CodexProfiles {
       const candidates: CodexProfile[] = ["api"];
       if (this.configured) candidates.push("official");
       if (this.antigravityConfigured) candidates.push("antigravity");
+      if (this.dshConfigured) candidates.push("dsh");
       let firstError: unknown;
       for (const candidate of candidates) {
         try {
@@ -340,8 +374,8 @@ export class CodexProfiles {
 
   async continueThread(id: string, { profile, model, recentTurns }: ContinuationInput) {
     const source = await this.readSummary(id);
-    if (source.profile === "antigravity") {
-      throw new Error("Antigravity 会话暂不支持跨账号续聊，请直接新建会话");
+    if (source.profile === "antigravity" || source.profile === "dsh") {
+      throw new Error("该引擎会话暂不支持跨账号续聊，请直接新建会话");
     }
     if (source.profile === profile) throw new Error("请选择另一个账号");
     const owner = this.forThread(id);

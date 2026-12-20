@@ -1,9 +1,10 @@
-export type CodexProfile = "api" | "official" | "antigravity";
+export type CodexProfile = "api" | "official" | "antigravity" | "dsh";
 export type ProfileStatus = { available: boolean; signedIn: boolean };
 export type ProfilesStatus = {
   api: ProfileStatus;
   official: ProfileStatus & { proxyConfigured: boolean };
   antigravity?: ProfileStatus & { configured: boolean };
+  dsh?: ProfileStatus & { configured: boolean };
 };
 export type DeviceLogin = { verificationUrl: string; userCode: string };
 

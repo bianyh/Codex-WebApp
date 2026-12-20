@@ -583,7 +583,7 @@ async function buildServer(): Promise<void> {
     await videoPreviews.close();
   });
   daemon.get("/api/healthz", async (request) => {
-    const active = new Set([...codex.api.activeThreadIds, ...codex.official.activeThreadIds, ...codex.antigravity.activeThreadIds]);
+    const active = new Set([...codex.api.activeThreadIds, ...codex.official.activeThreadIds, ...codex.antigravity.activeThreadIds, ...codex.dsh.activeThreadIds]);
     for (const [id, activity] of lastActivities) if (isTurnActiveStatus(activity.status)) active.add(id);
     return ok(request, {
       ok: true, daemonVersion: "0.1.0", buildRevision: process.env.CODEX_CONSOLE_BUILD_REVISION,
@@ -594,9 +594,11 @@ async function buildServer(): Promise<void> {
       officialAppServer: !codex.configured ? "disabled" : codex.official.version === "unknown" ? "starting" : "ready",
       antigravityVersion: codex.antigravity.version,
       antigravityAppServer: !codex.antigravityConfigured ? "disabled" : codex.antigravity.version === "unknown" ? "starting" : "ready",
+      dshVersion: codex.dsh.version,
+      dshAppServer: !codex.dshConfigured ? "disabled" : codex.dsh.version === "unknown" ? "starting" : "ready",
       activeThreads: active.size, activeCommands: runningCommands.size, activeUploads, activeVideoConversions: Number(videoPreviews.busy),
       queuedTurns: [...queuedTurns.values()].reduce((total, queue) => total + queue.length, 0),
-      pendingRequests: codex.api.pendingCount + codex.official.pendingCount + codex.antigravity.pendingCount + Number(codex.loginPending),
+      pendingRequests: codex.api.pendingCount + codex.official.pendingCount + codex.antigravity.pendingCount + codex.dsh.pendingCount + Number(codex.loginPending),
       turnOperations: turnOperations.size + activeCompactions.size, loadedThreads: snapshots.size,
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
     });
@@ -607,7 +609,7 @@ async function buildServer(): Promise<void> {
   daemon.get<{ Querystring: { profile?: string } }>("/api/models", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     const profile = request.query.profile ?? "api";
-    if (profile !== "official" && profile !== "api" && profile !== "antigravity") return reply.code(400).send(failure(request, "invalid_profile", "账号类型无效"));
+    if (profile !== "official" && profile !== "api" && profile !== "antigravity" && profile !== "dsh") return reply.code(400).send(failure(request, "invalid_profile", "账号类型无效"));
     try {
       await codex.requireLogin(profile);
       const loaded = await codex[profile].listModels();
@@ -629,15 +631,17 @@ async function buildServer(): Promise<void> {
   daemon.get("/api/profiles", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     reply.header("Cache-Control", "no-store");
-    const [api, official, antigravity] = await Promise.all([
+    const [api, official, antigravity, dsh] = await Promise.all([
       codex.status("api"),
       codex.status("official"),
       codex.status("antigravity"),
+      codex.status("dsh"),
     ]);
     return ok(request, {
       api,
       official: { ...official, proxyConfigured: codex.configured },
       antigravity: { ...antigravity, configured: codex.antigravityConfigured },
+      dsh: { ...dsh, configured: codex.dshConfigured },
     } satisfies ProfilesStatus);
   });
   daemon.post("/api/profiles/official/login/start", async (request, reply) => {
@@ -990,7 +994,7 @@ async function buildServer(): Promise<void> {
       model: z.string().optional(),
       sandbox: z.string().optional(),
       approvalPolicy: z.string().optional(),
-      profile: z.enum(["api", "official", "antigravity"]).optional(),
+      profile: z.enum(["api", "official", "antigravity", "dsh"]).optional(),
     }).safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send(failure(request, "invalid_thread", "线程工作目录和设置必须有效"));
     let cwd: string | undefined;
@@ -1359,7 +1363,8 @@ if (!cliHandled) {
       connecting ||
       (codex.api.connected &&
         (!codex.configured || codex.official.connected) &&
-        (!codex.antigravityConfigured || codex.antigravity.connected))
+        (!codex.antigravityConfigured || codex.antigravity.connected) &&
+        (!codex.dshConfigured || codex.dsh.connected))
     ) return;
     connecting = true;
     try {
