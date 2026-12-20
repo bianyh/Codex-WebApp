@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createInterface } from "node:readline";
+import { CodexFrameTooLarge, CodexJsonlReader } from "./codexJsonl.js";
 import type { AdapterCapabilities, ConsoleEvent, Goal, ModelOption, PendingRequest, ThreadSnapshot, ThreadSummary, TimelineItem, ThreadStatus, TurnInput } from "./types.js";
 import { config } from "./config.js";
 import { goalFromRaw, goalUpdateSchema, type GoalUpdate } from "./goal.js";
@@ -310,8 +310,16 @@ export class CodexProcess {
     return new Promise((resolve, reject) => {
       const child = spawn(config.codexCommand, ["app-server", "--listen", "stdio://", ...this.options.args ?? []], { cwd: config.codexCwd, env: this.options.environment ?? process.env });
       this.child = child;
-      const rl = createInterface({ input: child.stdout });
-      rl.on("line", (line) => this.handleLine(line));
+      const reader = new CodexJsonlReader(
+        (line) => this.handleLine(line),
+        (id) => this.handleOversize(id),
+      );
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (this.child === child) reader.write(chunk);
+      });
+      child.stdout.on("error", () => {
+        if (this.child === child) this.rejectAll(new Error("无法读取 Codex 输出"));
+      });
       if (this.options.quiet) child.stderr.resume();
       else child.stderr.on("data", (chunk) => process.stderr.write(`[codex] ${String(chunk)}`));
       child.stdin.on("error", (error) => {
@@ -470,27 +478,55 @@ export class CodexProcess {
     if (raw.historyMode !== "paginated") return this.readThread(threadId, raw);
     const turns = await this.readHistoryPages(threadId, "summary");
     const latest = turns.at(-1);
-    if (latest?.status === "inProgress") {
+    let olderCursor: string | undefined;
+    if (latest?.status === "inProgress" && typeof latest.id === "string") {
       try {
-        const page = await this.request("thread/turns/list", { threadId, itemsView: "full", limit: 1, sortDirection: "desc" }, 500) as HistoryPage;
-        const current = page.data?.[0];
-        if (current && current.id === latest.id) turns[turns.length - 1] = current;
-      } catch { /* Still allow manual expansion if the active turn is too large. */ }
+        // One turn can contain gigabytes of tool results. Fetch only its tail,
+        // keeping the summary's user message if it precedes this page.
+        const page = await this.readItemPage(threadId, latest.id, undefined, "desc", 500);
+        const items = (page.data ?? []).filter(entry => entry.turnId === latest.id && entry.item)
+          .map(entry => entry.item as Record<string, unknown>).reverse();
+        if (items.length) {
+          const ids = new Set(items.map(item => item.id));
+          const missing = Array.isArray(latest.items) ? latest.items.filter(item => !ids.has(item.id)) : [];
+          latest.items = [...missing.filter(item => item.type === "userMessage"), ...items, ...missing.filter(item => item.type !== "userMessage")];
+          olderCursor = page.nextCursor ?? undefined;
+          if (!olderCursor) latest.itemsView = "full";
+        }
+      } catch { /* Leave the summary available for manual expansion. */ }
     }
     const deferred = new Set(turns.filter(t => t.itemsView !== "full").map(t => t.id));
     const snapshot = snapshotFromRaw({ ...raw, turns });
     for (const item of snapshot.items) {
-      if (item.kind === "user" && item.turnId && deferred.delete(item.turnId)) item.deferredProcess = true;
+      if (item.kind === "user" && item.turnId && deferred.delete(item.turnId)) {
+        item.deferredProcess = true;
+        if (item.turnId === latest?.id && olderCursor) item.deferredProcessCursor = olderCursor;
+      }
     }
     snapshot.thread.runtimeSettings = { ...snapshot.thread.runtimeSettings, ...this.settings.get(threadId) };
     snapshot.pendingRequests = this.getPendingRequests(threadId);
     return snapshot;
   }
 
-  async processPage(threadId: string, turnId: string, cursor?: string) {
-    const page = await this.request("thread/items/list", {
-      threadId, turnId, limit: 60, sortDirection: "asc", cursor: cursor ?? null,
-    }, 12000) as HistoryPage;
+  private async readItemPage(threadId: string, turnId: string, cursor: string | undefined, sortDirection: "asc" | "desc", budgetMs: number): Promise<HistoryPage> {
+    const deadline = performance.now() + budgetMs;
+    let limit = 60;
+    while (true) {
+      const remaining = Math.ceil(deadline - performance.now());
+      if (remaining <= 0) throw new Error("RPC timeout: thread/items/list");
+      try {
+        return await this.request("thread/items/list", {
+          threadId, turnId, limit, sortDirection, cursor: cursor ?? null,
+        }, remaining) as HistoryPage;
+      } catch (error) {
+        if (!(error instanceof CodexFrameTooLarge) || limit === 1) throw error;
+        limit = Math.floor(limit / 2);
+      }
+    }
+  }
+
+  async processPage(threadId: string, turnId: string, cursor?: string, older = false) {
+    const page = await this.readItemPage(threadId, turnId, cursor, older ? "desc" : "asc", 12000);
     const items: TimelineItem[] = [];
     for (const entry of page.data ?? []) {
       if (entry.turnId !== turnId || !entry.item) continue;
@@ -498,7 +534,7 @@ export class CodexProcess {
       if (item.kind === "user" || (item.kind === "agent" && item.status !== "commentary")) continue;
       items.push({ ...item, turnId });
     }
-    return { items, nextCursor: page.nextCursor ?? null };
+    return { items: older ? items.reverse() : items, nextCursor: page.nextCursor ?? null };
   }
 
   async readThread(threadId: string, metadata?: Record<string, unknown>): Promise<ThreadSnapshot> {
@@ -553,7 +589,7 @@ export class CodexProcess {
       try {
         return { raw: { ...raw, turns: await this.readHistoryPages(threadId, "full", undefined, partial) } };
       } catch (error) {
-        if (!(error instanceof Error) || error.message !== "RPC timeout: thread/turns/list") throw error;
+        if (!(error instanceof CodexFrameTooLarge) && (!(error instanceof Error) || error.message !== "RPC timeout: thread/turns/list")) throw error;
         if (this.summaryUntil.size >= 128) {
           const oldest = this.summaryUntil.keys().next().value;
           if (oldest !== undefined) this.summaryUntil.delete(oldest);
@@ -612,7 +648,7 @@ export class CodexProcess {
     return { thread: summary, items: [], pendingRequests: [], changedFiles: [], plan: [], diff: "" };
   }
 
-  async resumeThread(threadId: string): Promise<ThreadSnapshot> { const result = await this.request("thread/resume", { threadId }); this.settings.set(threadId, runtimeSettingsFromRaw(result)); this.loadedThreads.add(threadId); return this.readThread(threadId); }
+  async resumeThread(threadId: string): Promise<ThreadSnapshot> { const result = await this.request("thread/resume", { threadId, excludeTurns: true }); this.settings.set(threadId, runtimeSettingsFromRaw(result)); this.loadedThreads.add(threadId); return this.readPreview(threadId); }
   async archiveThread(threadId: string): Promise<void> { await this.request("thread/archive", { threadId }); }
   async unarchiveThread(threadId: string): Promise<void> { await this.request("thread/unarchive", { threadId }); }
 
@@ -675,7 +711,7 @@ export class CodexProcess {
       if (!(error instanceof Error) || !/unknown variant [`'"]thread\/rollback|method not found|unknown method/i.test(error.message)) throw error;
     }
     const previous = turns.at(-2);
-    const settings = previous ? undefined : await this.request("thread/resume", { threadId }) as Record<string, unknown>;
+    const settings = previous ? undefined : await this.request("thread/resume", { threadId, excludeTurns: true }) as Record<string, unknown>;
     const sandbox = settings?.sandbox && typeof settings.sandbox === "object" ? settings.sandbox as Record<string, unknown> : undefined;
     const sandboxMode = sandbox?.type === "readOnly" ? "read-only" : sandbox?.type === "workspaceWrite" ? "workspace-write" : sandbox?.type === "dangerFullAccess" ? "danger-full-access" : undefined;
     const result = previous
@@ -700,6 +736,16 @@ export class CodexProcess {
     const result = await this.request("thread/resume", { threadId, excludeTurns: true });
     this.settings.set(threadId, runtimeSettingsFromRaw(result));
     this.loadedThreads.add(threadId);
+  }
+
+  private handleOversize(id: number | undefined): void {
+    console.warn("[codex] Skipped an oversized stdio frame", id ?? "unknown");
+    if (id === undefined) return;
+    const waiter = this.waiters.get(id);
+    if (!waiter) return;
+    clearTimeout(waiter.timer);
+    this.waiters.delete(id);
+    waiter.reject(new CodexFrameTooLarge());
   }
 
   private handleLine(line: string): void {

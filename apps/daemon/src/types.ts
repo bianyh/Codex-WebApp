@@ -69,6 +69,7 @@ export type TimelineItem = {
   id: string;
   turnId?: string;
   deferredProcess?: boolean;
+  deferredProcessCursor?: string;
   queueId?: string;
   kind: "user" | "agent" | "reasoning" | "command" | "file_change" | "plan" | "mcp" | "system" | "unknown" | "agents" | "search" | "image" | "review" | "sleep" | "compaction";
   createdAt?: string;

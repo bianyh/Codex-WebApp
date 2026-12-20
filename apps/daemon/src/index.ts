@@ -906,13 +906,13 @@ async function buildServer(): Promise<void> {
     if (!parsed.success) return reply.code(400).send(failure(request, "invalid_refresh", "线程筛选必须有效"));
     return ok(request, { scheduled: threadIndex.request(parsed.data.archived ?? false, true) });
   });
-  daemon.get<{ Params: { threadId: string; turnId: string }; Querystring: { cursor?: string } }>(
+  daemon.get<{ Params: { threadId: string; turnId: string }; Querystring: { cursor?: string; direction?: string } }>(
     "/api/threads/:threadId/process/:turnId", async (request, reply) => {
       if (!(await requireAuth(request, reply))) return;
       const { threadId, turnId } = request.params;
       try {
         const server = await codex.resolve(threadId);
-        return ok(request, await server.processPage(threadId, turnId, request.query.cursor));
+        return ok(request, await server.processPage(threadId, turnId, request.query.cursor, request.query.direction === "older"));
       } catch {
         return reply.code(503).send(failure(request, "process_unavailable", "无法读取这轮执行明细，请重试", true));
       }

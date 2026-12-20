@@ -662,8 +662,8 @@ const ProcessGroup = memo(function ProcessGroup({
   );
 });
 
-function DeferredProcess({ threadId, turnId, cwd, onOpenFile }: {
-  threadId: string; turnId: string; cwd?: string; onOpenFile?: (entry: FsEntry) => void;
+function DeferredProcess({ threadId, turnId, olderCursor, cwd, onOpenFile }: {
+  threadId: string; turnId: string; olderCursor?: string; cwd?: string; onOpenFile?: (entry: FsEntry) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
@@ -676,9 +676,11 @@ function DeferredProcess({ threadId, turnId, cwd, onOpenFile }: {
     setFailed(false);
     try {
       const path = "/api/threads/" + encodeURIComponent(threadId) + "/process/" + encodeURIComponent(turnId);
-      const page = await api<{ items: Item[]; nextCursor: string | null }>(path + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
+      const from = cursor ?? olderCursor;
+      const query = from ? "?cursor=" + encodeURIComponent(from) + (olderCursor ? "&direction=older" : "") : "";
+      const page = await api<{ items: Item[]; nextCursor: string | null }>(path + query);
       if (!Array.isArray(page.items)) throw new Error();
-      setItems(old => [...old, ...page.items]);
+      setItems(old => olderCursor ? [...page.items, ...old] : [...old, ...page.items]);
       setCursor(page.nextCursor);
     } catch { setFailed(true); } finally { setBusy(false); }
   }
@@ -686,7 +688,7 @@ function DeferredProcess({ threadId, turnId, cwd, onOpenFile }: {
     <button type="button" className="process-group-toggle" aria-expanded={open} onClick={() => {
       if (!open && cursor === undefined) void load();
       setOpen(!open);
-    }}><Activity size={15}/>{open ? "收起执行过程" : "展开执行过程"}<ChevronsDownUp className="process-group-icon" size={15}/></button>
+    }}><Activity size={15}/>{open ? "收起" : "展开"}{olderCursor ? "更早的执行过程" : "执行过程"}<ChevronsDownUp className="process-group-icon" size={15}/></button>
     {open && <div className="process-group-items">
       {items.map(item => <TimelineItem key={item.id} item={item} cwd={cwd} onOpenFile={onOpenFile}/>)}
       {busy ? <p>正在读取执行明细…</p> : failed ? <button className="secondary-button" onClick={load}>读取失败，重试</button>
@@ -745,7 +747,7 @@ function TimelineSegments({
             onBranch={onBranch}
             branchDisabledReason={branchDisabledReason}
           />,
-          item.deferredProcess && item.turnId && <DeferredProcess key={threadId + ":" + item.turnId} threadId={threadId} turnId={item.turnId} cwd={cwd} onOpenFile={onOpenFile} />
+          item.deferredProcess && item.turnId && <DeferredProcess key={threadId + ":" + item.turnId + ":" + (item.deferredProcessCursor ?? "")} threadId={threadId} turnId={item.turnId} olderCursor={item.deferredProcessCursor} cwd={cwd} onOpenFile={onOpenFile} />
         ]);
       })}
     </>

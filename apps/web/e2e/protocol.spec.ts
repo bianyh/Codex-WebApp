@@ -136,3 +136,20 @@ test("0.169 lifecycle timestamps survive completion and snapshot hydration", asy
   await expect(message.locator(".message-meta")).toContainText(expected);
   expect(errors).toEqual([]);
 });
+
+test("loads earlier pages before the existing tail without duplicating it", async ({page}) => {
+  const data = { ...snapshot, items: [{ ...snapshot.items[0]!, turnId: "turn", deferredProcess: true, deferredProcessCursor: "before+tail" }, snapshot.items[1]!] };
+  await openConsole(page, () => {}, data);
+  const queries: string[] = [];
+  await page.route("**/process/turn*", route => {
+    const query = new URL(route.request().url()).searchParams;
+    queries.push(query.get("direction") + ":" + query.get("cursor"));
+    const first = queries.length === 1;
+    return route.fulfill({json:{ok:true,data:{items:[{id:String(queries.length),kind:"command",command:first ? "date" : "pwd"}],nextCursor:first ? "before" : null}}});
+  });
+  await page.getByRole("button", { name: "展开更早的执行过程" }).click();
+  await page.getByRole("button", { name: "加载更多执行明细" }).click();
+  await expect(page.locator(".command-card")).toHaveCount(2);
+  await expect(page.locator(".command-card").first()).toContainText("pwd");
+  expect(queries).toEqual(["older:before+tail","older:before"]);
+});

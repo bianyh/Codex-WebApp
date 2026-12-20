@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { CodexProcess, errorTextFromRaw, itemFromRaw, planFromRaw, snapshotFromRaw, summaryFromRaw, tokenUsageFromRaw, userInputFromTurn } from "./codex.js";
 import { ExternalCodexController } from "./externalCodex.js";
+import { CodexFrameTooLarge } from "./codexJsonl.js";
 import {
   parseLatestRolloutActivity,
   ThreadActivityTracker,
@@ -141,6 +142,47 @@ describe("Codex protocol mapping", () => {
 });
 
 describe("history and resend compatibility", () => {
+  it("opens an active turn from its newest items without requesting a whole turn", async () => {
+    const server = new CodexProcess();
+    const entry = (id: string) => ({ turnId: "x", item: { id, type: "commandExecution" } });
+    const rpc = vi.spyOn(server, "request")
+      .mockResolvedValueOnce({ thread: { id: "t", historyMode: "paginated" } })
+      .mockResolvedValueOnce({ data: [{ id: "x", status: "inProgress", itemsView: "summary", items: [{ id: "u", type: "userMessage" }] }] })
+      .mockResolvedValueOnce({ data: [entry("4"), entry("3")], nextCursor: "older" })
+      .mockRejectedValueOnce(new CodexFrameTooLarge())
+      .mockResolvedValueOnce({ data: [entry("2"), entry("1")], nextCursor: "oldest" });
+    const snapshot = await server.readPreview("t");
+    expect(snapshot.thread.activeTurnId).toBe("x");
+    expect(snapshot.items.map(item => item.id)).toEqual(["u", "3", "4"]);
+    expect(snapshot.items[0]).toMatchObject({ deferredProcess: true, deferredProcessCursor: "older" });
+    expect(rpc).toHaveBeenLastCalledWith("thread/items/list", { threadId: "t", turnId: "x", sortDirection: "desc", cursor: null, limit: 60 }, expect.any(Number));
+    const page = await server.processPage("t", "x", "older", true);
+    expect(page.items.map(item => item.id)).toEqual(["1", "2"]);
+    expect(page.nextCursor).toBe("oldest");
+    expect(rpc).toHaveBeenLastCalledWith("thread/items/list", { threadId: "t", turnId: "x", sortDirection: "desc", cursor: "older", limit: 30 }, expect.any(Number));
+  });
+
+  it("rejects only the oversized RPC and falls back to summaries", async () => {
+    const server = new CodexProcess();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const resolved = vi.fn(), rejected = vi.fn();
+    try {
+      for (const id of [1, 2]) server["waiters"].set(id, { resolve: resolved, reject: rejected, timer: setTimeout(() => {}, 500) });
+      server["handleOversize"](undefined);
+      server["handleOversize"](1);
+      server["handleLine"]('{"id":2,"result":"ok"}');
+      expect(rejected).toHaveBeenCalledExactlyOnceWith(expect.any(CodexFrameTooLarge));
+      expect(resolved).toHaveBeenCalledExactlyOnceWith("ok");
+      expect(server["waiters"].size).toBe(0);
+      vi.spyOn(server, "request")
+        .mockRejectedValueOnce(new CodexFrameTooLarge())
+        .mockResolvedValueOnce({ data: [{ id: "turn", items: [{ type: "userMessage", id: "prompt" }] }] });
+      await expect(server.readThread("t", { id: "t", historyMode: "paginated" })).resolves.toMatchObject({
+        historyDetail: "summary", items: [{id:"prompt"}],
+      });
+    } finally { warn.mockRestore(); }
+  });
+
   it("defers completed process data, scopes item pages to a turn and skips duplicate answers", async () => {
     const server = new CodexProcess();
     const rpc = vi.spyOn(server, "request")
