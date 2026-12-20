@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -14,7 +14,7 @@ import { resolveCommandForSpawn } from "./spawn-command.mjs";
 delete process.env.CODEX_OFFICIAL_PROXY_URL;
 delete process.env.CODEX_OFFICIAL_HOME;
 delete process.env.CODEX_SQLITE_HOME;
-const root = await mkdtemp(path.join(tmpdir(), "codex-console-smoke-"));
+const root = await realpath(await mkdtemp(path.join(tmpdir(), "codex-console-smoke-")));
 const home = path.join(root, "codex");
 await mkdir(home);
 let requests = 0;
@@ -486,5 +486,5 @@ requires_openai_auth = false
     await exited;
   }
   await new Promise((resolve) => provider.close(resolve));
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: 5 });
 }

@@ -62,7 +62,7 @@ describe("deferred deployment", () => {
       await writeFile(path.join(repo, "package.json"), '{"type":"module"}');
       await prepareRelease(build, release, repo);
       expect(await readFile(path.join(release, "artifact"), "utf8")).toBe("verified build");
-      expect(await realpath(path.join(release, "node_modules"))).toBe(path.join(repo, "node_modules"));
+      expect(await realpath(path.join(release, "node_modules"))).toBe(await realpath(path.join(repo, "node_modules")));
       await expect(prepareRelease(build, release, repo)).rejects.toThrow();
     } finally { await rm(root, { recursive: true, force: true }); }
   });

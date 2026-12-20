@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveLocalFileHref } from "./fileLinks";
+import { resolveChangedFile, resolveLocalFileHref, serverBasename } from "./fileLinks";
 
 describe("conversation file links", () => {
   it("keeps external and in-page links as normal links", () => {
@@ -40,5 +40,18 @@ describe("conversation file links", () => {
     expect(resolveLocalFileHref("sandbox:/D:/docs/guide.pdf#page=2")).toEqual({ path: "D:\\docs\\guide.pdf", pdfPage: 2 });
     expect(resolveLocalFileHref("../README.md:9", "C:\\workspace\\src")).toEqual({ path: "C:\\workspace\\README.md" });
     expect(resolveLocalFileHref("apps/web/main.tsx", "C:\\workspace")).toEqual({ path: "C:\\workspace\\apps\\web\\main.tsx" });
+  });
+
+  it("selects separators from the server path without changing literal POSIX backslashes", () => {
+    expect(resolveLocalFileHref("a%5Cb.txt", "/src\\repo")).toEqual({ path: "/src\\repo/a\\b.txt" });
+    expect(serverBasename("/src/a\\b.txt")).toBe("a\\b.txt");
+    expect(resolveChangedFile("src/file", "/work\\repo")).toBe("/work\\repo/src/file");
+    expect(resolveChangedFile("src/file", "D:\\")).toBe("D:\\src\\file");
+    expect(serverBasename("D:\\src\\file")).toBe("file");
+    expect(resolveLocalFileHref("C:%5CMy%20Files%5Ca.png", "D:\\work")).toEqual({ path: "C:\\My Files\\a.png" });
+    expect(resolveLocalFileHref("..\\..\\a.pdf#page=2", "D:\\work")).toEqual({path: "D:\\a.pdf", pdfPage: 2});
+    for (const link of ["\\\\host\\file", "%5C%5Chost%5Cfile", "file:////host/file", "\\\\?\\C:\\file"]) {
+      expect(resolveLocalFileHref(link, "C:\\work")).toBeNull();
+    }
   });
 });

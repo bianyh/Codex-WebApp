@@ -116,14 +116,17 @@ export async function serveProfile(profile: CodexProfile, codex: CodexProcess) {
     socket.on("data", (chunk: Buffer) => reader.write(chunk));
   }
 
-  const server = createServer(socket => {
+  const accept = (socket: Socket) => {
     socket.on("error", () => socket.destroy());
     if (client && !client.destroyed) { socket.destroy(); return; }
     client = socket;
     ready = false;
     socket.on("close", () => { if (client === socket) { client = undefined; ready = false; } });
     void attach(socket).catch(() => socket.destroy());
-  });
+  };
+  const server = isWindows
+    ? await (await import("./windowsPipe.js")).createPipeServer(filename, accept)
+    : createServer(accept);
   server.listen(filename);
   await once(server, "listening");
   if (!isWindows) await chmod(filename, 0o600);

@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
+import { resolveChangedFile, serverBasename } from "./fileLinks";
 import { normalizeMarkdownMath } from "./markdown";
 import { FileDropHint, FileUploadProgress, useFileDrop, useFileUploads } from "./fileUpload";
 import { VideoPreview } from "./VideoPreview";
@@ -163,7 +164,7 @@ export function kindFromName(name: string): FsEntry["kind"] {
 }
 
 export function fileEntryFromPath(filePath: string, pdfPage?: number): FsEntry {
-  const name = filePath.split(/[\\/]/).pop() || filePath;
+  const name = serverBasename(filePath);
   return {
     name,
     path: filePath,
@@ -246,28 +247,8 @@ export function WorkspaceFiles({
       (listing?.entries ?? []).filter((entry) => showHidden || !entry.hidden),
     [listing, showHidden],
   );
-  const changedFilePath = (filePath: string) => {
-    if (filePath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(filePath) || filePath.startsWith("\\\\")) {
-      return filePath;
-    }
-    const separator = rootPath?.includes("\\") ? "\\" : "/";
-    const normalizedRoot = rootPath?.replace(/[\\/]$/, "") ?? "";
-    const normalizedFile = separator === "\\" ? filePath.replaceAll("/", "\\") : filePath;
-    return `${normalizedRoot}${separator}${normalizedFile}`;
-  };
-  const openChanged = (file: { path: string; status?: string }) => {
-    const fullPath = changedFilePath(file.path);
-    const name = fullPath.split(/[\\/]/).pop() ?? fullPath;
-    onOpenFile({
-      name,
-      path: fullPath,
-      type: "file",
-      kind: kindFromName(name),
-      size: 0,
-      modifiedAt: "",
-      hidden: false,
-    });
-  };
+  const changedFilePath = (filePath: string) => resolveChangedFile(filePath, rootPath);
+  const openChanged = (file: { path: string }) => onOpenFile(fileEntryFromPath(changedFilePath(file.path)));
   return (
     <div className="workspace-files" {...fileDrop.handlers}>
       {fileDrop.dragging && <FileDropHint message={dropBlocked ?? "松开以上传到当前目录"} />}

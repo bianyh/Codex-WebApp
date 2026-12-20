@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -81,7 +81,7 @@ describe("cross-profile continuation", () => {
       expect(profiles.forThread("s")).toBe(api);
       expect(profiles.forThread("new")).toBe(official);
       expect(rpc).toHaveBeenCalledWith("thread/resume", { threadId: "s", excludeTurns: true });
-      expect(target).toHaveBeenCalledWith("thread/fork", expect.objectContaining({ model: "new-model", cwd: dir,
+      expect(target).toHaveBeenCalledWith("thread/fork", expect.objectContaining({ model: "new-model", cwd: await realpath(dir),
         deferGoalContinuation: true, sandbox: "danger-full-access", approvalPolicy: "never" }));
       const changed = { sandbox: "workspaceWrite", approvalPolicy: "untrusted" };
       vi.spyOn(official, "runtimeSettings").mockReturnValue(changed);

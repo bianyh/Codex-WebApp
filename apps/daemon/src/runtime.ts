@@ -5,7 +5,7 @@ import { lstat, realpath, unlink } from "node:fs/promises";
 import { CodexProfiles } from "./codexProfiles.js";
 import { isWindows } from "./platform.js";
 import { serveProfile } from "./runtimeHost.js";
-import { runtimeDir, runtimePipeName, socketPath } from "./runtimeLink.js";
+import { runtimeDir, socketPath } from "./runtimeLink.js";
 
 if (!isWindows) process.umask(0o077);
 const profiles = new CodexProfiles();
@@ -29,7 +29,8 @@ if (process.platform === "linux") {
     if (entry?.isSocket() && entry.uid === process.getuid?.()) await unlink(file);
   }
 } else if (isWindows) {
-  lock.listen(await runtimePipeName("lock"));
+  const { runtimePipeName } = await import("./windowsPipe.js");
+  lock.listen(await runtimePipeName(runtimeDir, "lock"));
   try { await once(lock, "listening"); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") process.exit(0);

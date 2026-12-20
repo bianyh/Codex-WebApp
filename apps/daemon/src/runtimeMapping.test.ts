@@ -39,6 +39,7 @@ describe("runtime presentation", () => {
   it("maps agents, search, raster images, review and compaction without raw metadata", () => {
     expect(itemFromRaw({ id: "a", type: "collabAgentToolCall", tool: "spawnAgent", receiverThreadIds: ["child"], agentsStates: { child: { status: "completed", message: "Done" } } })).toMatchObject({ kind: "agents", agentThreads: [{ id: "child", status: "completed", message: "Done" }] });
     expect(structuredItem({ type: "webSearch", query: "test", results: [{ url: "javascript:alert(1)" }, { url: "https://name:password@example.com" }, { title: "safe", url: "https://example.com" }] })).toMatchObject({ links: [{ title: "safe", url: "https://example.com/" }] });
+    expect(structuredItem({ type: "imageGeneration", savedPath: "D:\\images\\result.png", result: "data:image/png;base64,YWJj" })?.imageData).toBeUndefined();
     expect(structuredItem({ type: "imageGeneration", savedPath: "/tmp/p.png", result: "data:image/svg+xml;base64,abc" })).toMatchObject({ kind: "image", path: "/tmp/p.png", imageData: undefined });
     expect(structuredItem({ type: "imageGeneration", result: "data:image/png;base64,YWJj" })?.imageData).toBe("data:image/png;base64,YWJj");
     expect(itemFromRaw({ id: "r", type: "exitedReviewMode", review: "No issues" })).toMatchObject({ kind: "review", text: "No issues" });

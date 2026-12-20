@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { lstat, mkdir } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import path from "node:path";
 import { CodexJsonlReader, maxFrameBytes } from "./codexJsonl.js";
@@ -24,12 +23,6 @@ export type RuntimeState = {
 
 export const runtimeDir = process.env.CODEX_CONSOLE_RUNTIME_DIR || path.join(config.dataDir, "runtime");
 
-export async function runtimePipeName(channel: string): Promise<string> {
-  const canonical = (await realpath(runtimeDir)).toLowerCase();
-  const key = createHash("sha256").update(canonical).digest("hex").slice(0, 32);
-  return `\\\\.\\pipe\\codex-console-${key}-${channel}`;
-}
-
 export async function socketPath(profile: CodexProfile, create = false) {
   if (create) await mkdir(runtimeDir, { recursive: true, mode: 0o700 });
   const dir = await lstat(runtimeDir);
@@ -37,7 +30,8 @@ export async function socketPath(profile: CodexProfile, create = false) {
     if (!dir.isDirectory()) {
       throw new Error("Codex runtime directory must be a directory");
     }
-    return runtimePipeName(profile);
+    const { runtimePipeName } = await import("./windowsPipe.js");
+    return runtimePipeName(runtimeDir, profile);
   }
   if (!dir.isDirectory() || dir.uid !== process.getuid?.() || (dir.mode & 0o077)) {
     throw new Error("Codex runtime directory must be private and owned by the current user");
@@ -70,8 +64,10 @@ export async function connectRuntime(profile: CodexProfile, callbacks: {
     const file = await lstat(filename);
     if (!file.isSocket() || file.uid !== process.getuid?.() || (file.mode & 0o077)) throw new Error("Invalid runtime socket");
   }
+  const socket = isWindows
+    ? await (await import("./windowsPipe.js")).connectPipe(filename)
+    : createConnection(filename);
   return new Promise((resolve, reject) => {
-    const socket = createConnection(filename);
     const timer = setTimeout(() => socket.destroy(new Error("Codex runtime handshake timed out")), 20000);
     let ready = false;
     const reader = new CodexJsonlReader((line) => {
