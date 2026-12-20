@@ -95,6 +95,8 @@ installation, verify that Codex is logged in, install dependencies, build,
 run the tests, ask me to set the login password, and configure the daemon
 for my chosen workspace. On Linux, install the user-level systemd service
 only after checking for existing services and active Codex Turns.
+On Windows, check existing processes and active Turns before using the
+PowerShell scripts in deploy/windows/.
 
 Do not print or commit passwords, tokens, cookies, API keys, private keys,
 uploaded files, or machine-specific secrets. Do not restart or interrupt an
@@ -106,7 +108,7 @@ Codex-specific execution rules are in [AGENTS.md](AGENTS.md), and the detailed a
 
 ## Human Documentation
 
-For manual installation, environment variables, systemd deployment, security guidance, upgrades, and troubleshooting, read [README4HUMAN.md](README4HUMAN.md).
+For manual installation, environment variables, Linux systemd and Windows background deployment, security guidance, upgrades, and troubleshooting, read [README4HUMAN.md](README4HUMAN.md).
 
 The architecture and protocol design are documented in [docs/TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md).
 

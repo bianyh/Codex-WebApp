@@ -25,7 +25,7 @@ official codex app-server -> local projects and tools
 
 ## Requirements
 
-- Linux, macOS, or Windows 10/11. The user-level systemd deployment below requires Linux; native Windows uses the PowerShell scripts under `deploy/windows/`.
+- Linux, macOS, or Windows 10/11. Linux uses user-level systemd services and native Windows uses the PowerShell scripts under `deploy/windows/`.
 - Node.js 22.13 or newer and npm 10 or newer.
 - The official Codex CLI installed and logged in for the same user that runs the daemon.
 - Git.
@@ -172,7 +172,17 @@ Native Windows runs the same two-process architecture (`codex-console-runtime` +
 
 Keep machine-specific overrides outside Git in `%USERPROFILE%\.config\codex-console\environment` using the same `KEY=VALUE` format (for example `CODEX_CONSOLE_REPO`, `CODEX_CWD`, `CODEX_COMMAND`, `CODEX_CONSOLE_HOST`, `CODEX_CONSOLE_SHELL`, and `CODEX_OFFICIAL_PROXY_URL`).
 
-Start or stop the two background processes manually from PowerShell:
+Use absolute paths in the environment file. If you override the data directory, use that same directory when setting the password. From PowerShell in the repository root, load the configuration in a separate shell for password setup.
+
+```powershell
+. .\deploy\windows\load-environment.ps1
+$cfg = Import-CodexConsoleEnvironment
+& $cfg.NodeExe (Join-Path $cfg.RepoRoot "apps\daemon\dist\index.js") password set
+```
+
+Run the following commands in a fresh PowerShell session. Keep the data directory, runtime directory and user profile private. The runtime rotates separate pipe keys in `%USERPROFILE%\.local\state\codex-console\pipe-keys` at startup. Both processes must run as the same user. Use a separate port and data directory for each installation.
+
+Check `/api/healthz` before stopping the runtime. Wait for all turns, approvals and queued work to finish.
 
 ```powershell
 # Start both runtime and Web in the background (hidden windows, logs under ~/.local/state/codex-console/logs)
@@ -185,7 +195,7 @@ powershell -ExecutionPolicy Bypass -File .\deploy\windows\stop-codex-console.ps1
 powershell -ExecutionPolicy Bypass -File .\deploy\windows\stop-codex-console.ps1 -IncludeRuntime
 ```
 
-To auto-start at user logon without administrator privileges, register user-level Scheduled Tasks (`CodexConsoleRuntime` and `CodexConsoleWeb`):
+To start automatically at user logon, register the two user-level tasks. Their names include an installation identifier. Use the same environment file for installation and removal. Choose either scheduled tasks or manual background startup for a given instance.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\deploy\windows\install-tasks.ps1 -StartNow
@@ -194,7 +204,11 @@ powershell -ExecutionPolicy Bypass -File .\deploy\windows\install-tasks.ps1 -Sta
 powershell -ExecutionPolicy Bypass -File .\deploy\windows\uninstall-tasks.ps1
 ```
 
-Notes for Windows:
+### Windows operation
+
+- PowerShell scripts manage only processes they launch. The stop script leaves the runtime running by default. Use the same environment file and repository location to find it again.
+- For Codex, use a native executable or the npm `codex.cmd` shim. The daemon runs the shim’s JavaScript entry point directly. Custom batch scripts are unsupported.
+- Windows upgrades use the PowerShell scripts. Wait for idle, stop both processes, rebuild and test, then start both and check `runtimeConnected` on `/api/healthz`.
 - `npm run start` also works directly on Windows and launches a detached local runtime automatically when `CODEX_CONSOLE_RUNTIME_DIR` is not set externally.
 - If `CODEX_CONSOLE_HOST=0.0.0.0` is enabled for phone access over LAN, allow inbound TCP port `8787` (or your configured port) on your Private network profile in Windows Defender Firewall, or access the machine over Tailscale/VPN.
 - External Codex CLI Turn discovery reads Linux `/proc/<pid>/fd` rollout links and is therefore Linux-only; turns started or managed through Codex WebApp work normally on Windows.
@@ -229,7 +243,7 @@ Generated files are placed under `generated/codex` and are ignored because they 
 
 The protocol smoke test uses an isolated temporary Codex home and a loopback-only mock Responses provider. It does not use your credentials, call a paid model, or change existing conversations. Browser regression tests run with `npm run test:e2e` and cover plain-HTTP LAN origins.
 
-### Deferred deployment while conversations are running
+### Deferred deployment on Linux while conversations are running
 
 Build to an external staging directory instead of replacing live assets:
 
