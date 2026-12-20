@@ -83,8 +83,8 @@ export function NewThreadDialog({
               }}>
                 <option value="api">API 账号</option>
                 <option value="official">官方账号</option>
-                <option value="antigravity">Gemini (反重力)</option>
-                <option value="dsh">DeepSeek (DSH)</option>
+                {antigravity?.configured && <option value="antigravity">Gemini (反重力)</option>}
+                {dsh?.configured && <option value="dsh">DeepSeek (DSH)</option>}
               </select>
             </label>
             {profile === "official" && <OfficialAccount profiles={profiles} />}

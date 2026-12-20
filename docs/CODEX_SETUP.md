@@ -91,6 +91,8 @@ CODEX_CONSOLE_DATA_DIR="$HOME/.local/state/codex-console" \
 - `CODEX_COMMAND`：Codex 不在 `PATH` 时填写绝对可执行文件路径。
 - `CODEX_OFFICIAL_PROXY_URL`：官方账号 Profile 使用的 HTTP 代理地址，例如本机 Clash HTTP 监听地址。此变量只传给官方 Codex app-server，API Profile 沿用现有网络设置。
 - `CODEX_OFFICIAL_HOME`：可选，官方账号专用的 Codex 数据目录。默认位于 `CODEX_CONSOLE_DATA_DIR/profiles/official/codex-home`，目录在仓库之外。
+- `CODEX_AGY_COMMAND` / `CODEX_AGY_ENABLED`：可选，用于接入本机 Google Antigravity（`agy acp --stdio`）。本机 `PATH` 中检测到 `agy` 时自动启用；未安装或设为 `CODEX_AGY_ENABLED=0` 时完全不启动、也不显示对应 UI，不影响原有 Codex 功能。使用前需先在终端完成 `agy login`。
+- `CODEX_DSH_COMMAND` / `CODEX_DSH_ENABLED`：可选，用于接入本机 DeepSeek Harness（`dsh --profile acp`）。自动检测 `PATH` 中的 `dsh` 或 Windows 桌面版内置 `dsh.cmd`（直启 `DeepSeek Harness.exe`，不经 `cmd.exe`）；未安装或设为 `CODEX_DSH_ENABLED=0` 时完全不启用，不影响原有 Codex 功能。
 - `CODEX_CONSOLE_SHELL`：命令窗口使用的 Shell，Linux/macOS 默认取 `$SHELL` 或 `/bin/bash`，Windows 默认为 `powershell.exe`（也支持 `pwsh.exe`、`cmd.exe` 或 Git Bash）。该窗口可绕过 Codex 审批执行 daemon 用户有权执行的任意命令，应只在受信网络中启用服务。
 - `CODEX_CONSOLE_LIBREOFFICE`：可选，Word 和 PowerPoint 预览使用的可执行文件（Linux/macOS 默认 `libreoffice`，Windows 默认 `soffice`）；不在服务的 `PATH` 时设置绝对路径。
 - `CODEX_CONSOLE_ORIGIN`：使用固定域名或反向代理时填写完整 Origin，例如 `https://codex.example.com`。

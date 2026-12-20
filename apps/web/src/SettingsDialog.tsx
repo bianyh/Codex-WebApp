@@ -80,7 +80,7 @@ export function SettingsDialog({
         </header>
         <div className="settings-body">
           <OfficialAccount profiles={profiles} />
-          {profiles.status?.antigravity && (
+          {profiles.status?.antigravity?.configured && (
             <section className="official-login-card" aria-label="Gemini (反重力) 状态">
               <div>
                 <strong>
@@ -92,13 +92,11 @@ export function SettingsDialog({
               <small>
                 {profiles.status.antigravity.signedIn
                   ? "已通过本机 agy ACP 桥接接入，可在“新建线程”中选择 Gemini (反重力) 及全部可用模型。"
-                  : profiles.status.antigravity.configured
-                    ? "已检测到 agy CLI，但 ACP 桥接未就绪。请确认已在终端执行 agy login 登录。"
-                    : "未检测到 agy CLI。安装 Antigravity CLI 或配置 CODEX_AGY_COMMAND 后重启即可启用。"}
+                  : "已检测到 agy CLI，但 ACP 桥接未就绪。请确认已在终端执行 agy login 登录。"}
               </small>
             </section>
           )}
-          {profiles.status?.dsh && (
+          {profiles.status?.dsh?.configured && (
             <section className="official-login-card" aria-label="DeepSeek (DSH) 状态">
               <div>
                 <strong>
@@ -110,9 +108,7 @@ export function SettingsDialog({
               <small>
                 {profiles.status.dsh.signedIn
                   ? "已通过本机 dsh --profile acp 接入，可在“新建线程”中选择 DeepSeek (DSH) 模型与推理强度。"
-                  : profiles.status.dsh.configured
-                    ? "已检测到 DSH，但 ACP 桥接未就绪。请确认本机 DeepSeek Harness 可正常运行。"
-                    : "未检测到本机 DSH。安装 DeepSeek Harness 或配置 CODEX_DSH_COMMAND 后重启即可启用。"}
+                  : "已检测到 DSH，但 ACP 桥接未就绪。请确认本机 DeepSeek Harness 可正常运行。"}
               </small>
             </section>
           )}
