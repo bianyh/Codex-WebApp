@@ -4,7 +4,7 @@ import path from "node:path";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { z } from "zod";
 import { config } from "./config.js";
-import { CodexProcess, notifyListeners, summaryFromRaw } from "./codex.js";
+import { CodexProcess, notifyListeners, summaryFromRaw, type DelayedPreview } from "./codex.js";
 import type { CodexProfile, DeviceLogin, ProfileStatus, ThreadSnapshot, ThreadSummary, ConsoleEvent } from "./types.js";
 import type { ThreadForkInput } from "./threadFork.js";
 import { withConversationTranscript, type ContinuationInput } from "./profileContinuation.js";
@@ -261,9 +261,9 @@ export class CodexProfiles {
     return value;
   }
 
-  async readPreview(id: string) {
+  async readPreview(id: string, onDelayed?: DelayedPreview) {
     const server = await this.resolve(id);
-    return this.snapshot(await server.readPreview(id), this.profileForThread(id));
+    return this.snapshot(await server.readPreview(id, onDelayed), this.profileForThread(id));
   }
 
   async readThread(id: string) {

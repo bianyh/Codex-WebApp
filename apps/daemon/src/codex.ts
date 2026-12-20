@@ -13,6 +13,7 @@ import { permissionsFromRuntime, type PermissionUpdate } from "./permissions.js"
 import { isWindows, resolveCommandForSpawn, terminateProcessTree } from "./platform.js";
 import type { ExecutionSettings, RuntimeSettings } from "./types.js";
 import { threadForkSchema, type ThreadForkInput } from "./threadFork.js";
+import { applyDelayedPreview } from "./processHistory.js";
 
 type RpcResponse = { oversized?: boolean; id?: string | number; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
 type RpcNotification = { method: string; id?: string | number; params?: Record<string, unknown> };
@@ -34,6 +35,7 @@ export function notifyListeners(listeners: Iterable<Listener>, event: ConsoleEve
 type RequestWaiter = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
 type HistoryView = "full" | "summary";
 type HistoryPage = { data?: Record<string, unknown>[]; nextCursor?: string | null };
+export type DelayedPreview = (snapshot: ThreadSnapshot) => void;
 const fullHistoryBudgetMs = 3_000;
 const historyFallbackCooldownMs = 60_000;
 type CodexUserInput =
@@ -564,39 +566,79 @@ export class CodexProcess {
     return models;
   }
 
-  async readPreview(threadId: string): Promise<ThreadSnapshot> {
+  async readPreview(threadId: string, onDelayed?: DelayedPreview): Promise<ThreadSnapshot> {
     const raw = await this.readThreadMetadata(threadId);
     if (raw.historyMode !== "paginated") return this.readThread(threadId, raw);
     const turns = await this.readHistoryPages(threadId, "summary");
-    const latest = turns.at(-1);
-    let olderCursor: string | undefined;
-    if (latest?.status === "inProgress" && typeof latest.id === "string") {
-      try {
-        // One turn can contain gigabytes of tool results. Fetch only its tail,
-        // keeping the summary's user message if it precedes this page.
-        const page = await this.readItemPage(threadId, latest.id, undefined, "desc", 500);
-        const items = (page.data ?? []).filter(entry => entry.turnId === latest.id && entry.item)
-          .map(entry => entry.item as Record<string, unknown>).reverse();
-        if (items.length) {
-          const ids = new Set(items.map(item => item.id));
-          const missing = Array.isArray(latest.items) ? latest.items.filter(item => !ids.has(item.id)) : [];
-          latest.items = [...missing.filter(item => item.type === "userMessage"), ...items, ...missing.filter(item => item.type !== "userMessage")];
-          olderCursor = page.nextCursor ?? undefined;
-          if (!olderCursor) latest.itemsView = "full";
-        }
-      } catch { /* Leave the summary available for manual expansion. */ }
+    const owned = this.activeTurnId(threadId);
+    let latest = turns.at(-1);
+    // The runtime can be ahead of the history index, including just after a
+    // steer or a reconnect. Never infer ownership from a saved turn status.
+    if (owned && latest?.id !== owned && !turns.some(turn => turn.id === owned)) {
+      latest = { id: owned, status: "inProgress", itemsView: "summary", items: [] };
+      turns.push(latest);
     }
-    const deferred = new Set(turns.filter(t => t.itemsView !== "full").map(t => t.id));
-    const snapshot = snapshotFromRaw({ ...raw, turns });
-    for (const item of snapshot.items) {
-      if (item.kind === "user" && item.turnId && deferred.delete(item.turnId)) {
-        item.deferredProcess = true;
-        if (item.turnId === latest?.id && olderCursor) item.deferredProcessCursor = olderCursor;
+    const turnId = latest?.id;
+    const preview = (page?: HistoryPage, state?: TimelineItem["recentProcessState"]) => {
+      const items = (page?.data ?? []).flatMap<Record<string, unknown>>(entry => {
+        if (entry.turnId !== turnId || !entry.item || typeof entry.item !== "object") return [];
+        const item = entry.item as Record<string, unknown>;
+        return [{ ...item, startedAtMs: item.startedAtMs ?? entry.startedAtMs }];
+      }).reverse();
+      let history = turns;
+      if (latest && items.length) {
+        const ids = new Set(items.map(item => item.id));
+        // A mid-turn answer (e.g. a question to the user) can be hours
+        // older than the tail. Keep the page's native order and put older
+        // summary items before it, even if their phase is final_answer.
+        const missing = Array.isArray(latest.items) ? latest.items.filter(item => !ids.has(item.id)) : [];
+        const newest = itemStartedAtFromRaw(items.at(-1));
+        const after = (item: Record<string, unknown>) => {
+          const at = itemStartedAtFromRaw(item);
+          return item.type !== "userMessage" && at && newest && at > newest;
+        };
+        const merged = [...missing.filter(item => !after(item)), ...items, ...missing.filter(after)];
+        history = [...turns.slice(0, -1), { ...latest, items: merged, itemsView: page?.nextCursor ? "summary" : "full" }];
       }
+      const deferred = new Set(history.filter(t => t.itemsView !== "full").map(t => t.id));
+      const snapshot = snapshotFromRaw({ ...raw, turns: history });
+      for (const item of snapshot.items) {
+        if (item.kind === "user" && item.turnId && deferred.delete(item.turnId)) {
+          item.deferredProcess = true;
+          if (item.turnId === turnId) {
+            if (items.length && page?.nextCursor) item.deferredProcessCursor = page.nextCursor;
+            if (state) item.recentProcessState = state;
+          }
+        }
+      }
+      snapshot.thread.activeTurnId = owned ?? snapshot.thread.activeTurnId;
+      snapshot.thread.runtimeSettings = { ...snapshot.thread.runtimeSettings, ...this.settings.get(threadId) };
+      snapshot.pendingRequests = this.getPendingRequests(threadId);
+      return snapshot;
+    };
+    if (!latest || typeof turnId !== "string" || (latest.status === "completed" && !owned)) return preview();
+
+    // 500 ms is the first-paint budget, not the RPC deadline. Keep the same
+    // bounded request alive and publish it when ready instead of retrying it.
+    const pending = this.readItemPage(threadId, turnId, undefined, "desc", 12000).catch(() => undefined);
+    if (!onDelayed) {
+      const result = await pending;
+      return preview(result, result ? undefined : "failed");
     }
-    snapshot.thread.runtimeSettings = { ...snapshot.thread.runtimeSettings, ...this.settings.get(threadId) };
-    snapshot.pendingRequests = this.getPendingRequests(threadId);
-    return snapshot;
+    let timer: NodeJS.Timeout | undefined;
+    const page = await Promise.race([pending, new Promise<"slow">(resolve => {
+      timer = setTimeout(() => resolve("slow"), 500);
+    })]);
+    clearTimeout(timer);
+    if (page !== "slow") return preview(page, page ? undefined : "failed");
+    const initial = preview(undefined, "loading");
+    void pending.then(result => {
+      const prompt = initial.items.find(item => item.turnId === turnId && item.recentProcessState === "loading");
+      if (prompt) prompt.recentProcessState = result ? undefined : "failed";
+      if (result?.data?.length) applyDelayedPreview(initial, preview(result), turnId);
+      onDelayed(initial);
+    }).catch(() => console.warn("[codex] Could not deliver recent execution history"));
+    return initial;
   }
 
   private async readItemPage(threadId: string, turnId: string, cursor: string | undefined, sortDirection: "asc" | "desc", budgetMs: number): Promise<HistoryPage> {

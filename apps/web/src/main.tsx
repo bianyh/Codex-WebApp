@@ -662,8 +662,9 @@ const ProcessGroup = memo(function ProcessGroup({
   );
 });
 
-function DeferredProcess({ threadId, turnId, olderCursor, cwd, onOpenFile }: {
-  threadId: string; turnId: string; olderCursor?: string; cwd?: string; onOpenFile?: (entry: FsEntry) => void;
+function DeferredProcess({ threadId, turnId, olderCursor, recentState, visibleIds, cwd, onOpenFile }: {
+  threadId: string; turnId: string; olderCursor?: string; recentState?: Item["recentProcessState"];
+  visibleIds: Set<string>; cwd?: string; onOpenFile?: (entry: FsEntry) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
@@ -677,23 +678,25 @@ function DeferredProcess({ threadId, turnId, olderCursor, cwd, onOpenFile }: {
     try {
       const path = "/api/threads/" + encodeURIComponent(threadId) + "/process/" + encodeURIComponent(turnId);
       const from = cursor ?? olderCursor;
-      const query = from ? "?cursor=" + encodeURIComponent(from) + (olderCursor ? "&direction=older" : "") : "";
+      const query = "?direction=older" + (from ? "&cursor=" + encodeURIComponent(from) : "");
       const page = await api<{ items: Item[]; nextCursor: string | null }>(path + query);
       if (!Array.isArray(page.items)) throw new Error();
-      setItems(old => olderCursor ? [...page.items, ...old] : [...old, ...page.items]);
+      setItems(old => [...page.items, ...old]);
       setCursor(page.nextCursor);
     } catch { setFailed(true); } finally { setBusy(false); }
   }
+  if (recentState === "loading") return <div role="status" className="process-group">正在读取最新执行记录…</div>;
+  const details = items.filter(item => !visibleIds.has(item.id));
   return <section className="process-group">
     <button type="button" className="process-group-toggle" aria-expanded={open} onClick={() => {
       if (!open && cursor === undefined) void load();
       setOpen(!open);
-    }}><Activity size={15}/>{open ? "收起" : "展开"}{olderCursor ? "更早的执行过程" : "执行过程"}<ChevronsDownUp className="process-group-icon" size={15}/></button>
+    }}><Activity size={15}/>{open ? "收起" : recentState === "failed" && !items.length ? "重新读取最新" : "展开"}{olderCursor ? "更早的执行过程" : "执行过程"}<ChevronsDownUp className="process-group-icon" size={15}/></button>
     {open && <div className="process-group-items">
-      {items.map(item => <TimelineItem key={item.id} item={item} cwd={cwd} onOpenFile={onOpenFile}/>)}
       {busy ? <p>正在读取执行明细…</p> : failed ? <button className="secondary-button" onClick={load}>读取失败，重试</button>
         : cursor ? <button className="secondary-button" onClick={load}>加载更多执行明细</button>
         : !items.length && <p>本轮没有可展示的执行明细</p>}
+      {details.map(item => <TimelineItem key={item.id} item={item} cwd={cwd} onOpenFile={onOpenFile}/>)}
     </div>}
   </section>;
 }
@@ -728,6 +731,7 @@ function TimelineSegments({
   branchDisabledReason?: string;
 }) {
   const segments = useMemo(() => segmentTimeline(items), [items]);
+  const visibleIds = useMemo(() => new Set(items.map(item => item.id)), [items]);
   return (
     <>
       {segments.map((segment, index) => {
@@ -747,7 +751,9 @@ function TimelineSegments({
             onBranch={onBranch}
             branchDisabledReason={branchDisabledReason}
           />,
-          item.deferredProcess && item.turnId && <DeferredProcess key={threadId + ":" + item.turnId + ":" + (item.deferredProcessCursor ?? "")} threadId={threadId} turnId={item.turnId} olderCursor={item.deferredProcessCursor} cwd={cwd} onOpenFile={onOpenFile} />
+          item.deferredProcess && item.turnId && <DeferredProcess key={threadId + ":" + item.turnId + ":" + (item.deferredProcessCursor ?? "")}
+            threadId={threadId} turnId={item.turnId} olderCursor={item.deferredProcessCursor} recentState={item.recentProcessState}
+            visibleIds={visibleIds} cwd={cwd} onOpenFile={onOpenFile} />
         ]);
       })}
     </>
@@ -1181,7 +1187,8 @@ function App() {
   useEffect(() => {
     if (!selected || snapshot?.thread.id !== selected) return;
     const saved = sessionStorage.getItem("process-expanded:" + selected);
-    setProcessExpanded(saved === null ? turnIsActive && (snapshot?.items.length ?? 0) <= TIMELINE_MAX_ITEMS : saved === "true");
+    setProcessExpanded(saved === null ? turnIsActive &&
+      (snapshot.thread.historyMode === "paginated" || snapshot.items.length <= TIMELINE_MAX_ITEMS) : saved === "true");
   }, [selected, snapshot?.thread.id, turnIsActive]);
   useEffect(() => () => {
     for (const attachment of attachmentsRef.current) {
@@ -1990,11 +1997,11 @@ function App() {
     activeModels.find((entry) => entry.model === selectedModel)?.displayName ??
     (selectedModel || currentThread?.model || "Codex");
   const lastUserItem = snapshot ? [...snapshot.items].reverse().find((item) => item.kind === "user") : undefined;
-  const timelineStart = snapshot
-    ? trimTimelineRef.current
-      ? Math.max(visibleStart, snapshot.items.length - TIMELINE_MAX_ITEMS)
-      : Math.min(visibleStart, snapshot.items.length)
-    : 0;
+  // A reconnect can replace thousands of live events with a bounded preview.
+  // The previous offset must not cut off the entire replacement timeline.
+  const itemCount = snapshot?.items.length ?? 0;
+  const windowStart = Math.min(visibleStart, Math.max(0, itemCount - INITIAL_TIMELINE_ITEMS));
+  const timelineStart = trimTimelineRef.current ? Math.max(windowStart, itemCount - TIMELINE_MAX_ITEMS) : windowStart;
   const visibleTimelineItems = snapshot?.items.slice(timelineStart) ?? [];
   const openGoalPanel = () => {
     setContextTab("goal");

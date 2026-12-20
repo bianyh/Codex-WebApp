@@ -142,6 +142,78 @@ describe("Codex protocol mapping", () => {
 });
 
 describe("history and resend compatibility", () => {
+  it.each(["inProgress", "interrupted", "failed"])("keeps a mid-turn final answer before newer %s work", async status => {
+    const server = new CodexProcess();
+    vi.spyOn(server, "request")
+      .mockResolvedValueOnce({ thread: { id: "t", historyMode: "paginated" } })
+      .mockResolvedValueOnce({ data: [{ id: "x", status, itemsView: "summary", items: [
+        { type: "userMessage", id: "u" },
+        { type: "agentMessage", id: "a", phase: "final_answer", startedAtMs: 1700000000000 },
+      ] }] })
+      .mockResolvedValueOnce({ data: [
+        { turnId: "x", startedAtMs: 1700018000000, item: { id: "cmd", type: "commandExecution", aggregatedOutput: "fresh" } },
+        { turnId: "x", startedAtMs: 1700017999000, item: { id: "msg", type: "agentMessage", phase: "commentary" } },
+      ], nextCursor: "older" });
+    const preview = await server.readPreview("t");
+    expect(preview.items.map(item => item.id)).toEqual(["u", "a", "msg", "cmd"]);
+    expect(preview.items.at(-1)).toMatchObject({ createdAt: new Date(1700018000000).toISOString(), output: "fresh" });
+    expect(preview.thread.activeTurnId).toBe(status === "inProgress" ? "x" : undefined);
+  });
+
+  it("looks up a running turn even before the summary index includes it", async () => {
+    const server = new CodexProcess();
+    server.recordRuntimeResult("turn/start", "t", { turn: { id: "new" } });
+    const rpc = vi.spyOn(server, "request")
+      .mockResolvedValueOnce({ thread: { id: "t", historyMode: "paginated" } })
+      .mockResolvedValueOnce({ data: [{ id: "old", status: "completed", items: [{ id: "old-u", type: "userMessage" }] }] })
+      .mockResolvedValueOnce({ data: [
+        { turnId: "new", item: { id: "latest", type: "commandExecution" } },
+        { turnId: "new", item: { id: "u", type: "userMessage" } },
+      ] });
+    const preview = await server.readPreview("t");
+    expect(preview.thread.activeTurnId).toBe("new");
+    expect(preview.items.map(item => item.id)).toEqual(["old-u", "u", "latest"]);
+    expect(rpc).toHaveBeenLastCalledWith("thread/items/list", expect.objectContaining({ turnId: "new" }), expect.any(Number));
+  });
+
+  it("renders a slow page after first paint without losing newer live events or changing ownership", async () => {
+    vi.useFakeTimers();
+    try {
+      const server = new CodexProcess();
+      server.recordRuntimeResult("turn/start", "t", { turn: { id: "x" } });
+      const rpc = vi.spyOn(server, "request")
+        .mockResolvedValueOnce({ thread: { id: "t", historyMode: "paginated" } })
+        .mockResolvedValueOnce({ data: [{ id: "x", status: "completed", items: [{ id: "u", type: "userMessage" }] }] })
+        .mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve({
+          data: [{ turnId: "x", startedAtMs: 1700000000000, item: { id: "cmd", type: "commandExecution" } }], nextCursor: "before",
+        }), 800)));
+      const publish = vi.fn();
+      const reading = server.readPreview("t", publish);
+      await vi.advanceTimersByTimeAsync(501);
+      const preview = await reading;
+      expect(preview.items[0]?.recentProcessState).toBe("loading");
+      expect(publish).not.toHaveBeenCalled();
+      preview.items.push({ turnId: "x", id: "live", kind: "agent", text: "streaming", createdAt: new Date(1700000000300).toISOString() });
+      preview.thread.status = "waiting_approval";
+      await vi.advanceTimersByTimeAsync(300);
+      expect(publish).toHaveBeenCalledExactlyOnceWith(preview);
+      expect(preview.items.map(item => item.id)).toEqual(["u", "cmd", "live"]);
+      expect(preview.items[0]?.deferredProcessCursor).toBe("before");
+      expect(preview.items[0]?.recentProcessState).toBeUndefined();
+      expect(preview.thread.status).toBe("waiting_approval");
+      expect(rpc).toHaveBeenCalledTimes(3);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("leaves a retry action when the recent page is unavailable", async () => {
+    const server = new CodexProcess();
+    vi.spyOn(server, "request")
+      .mockResolvedValueOnce({ thread: { id: "t", historyMode: "paginated" } })
+      .mockResolvedValueOnce({ data: [{ id: "x", status: "inProgress", items: [{ id: "u", type: "userMessage" }] }] })
+      .mockRejectedValueOnce(new Error("RPC timeout: thread/items/list"));
+    expect((await server.readPreview("t", vi.fn())).items[0]).toMatchObject({ deferredProcess: true, recentProcessState: "failed" });
+  });
+
   it("opens an active turn from its newest items without requesting a whole turn", async () => {
     const server = new CodexProcess();
     const entry = (id: string) => ({ turnId: "x", item: { id, type: "commandExecution" } });

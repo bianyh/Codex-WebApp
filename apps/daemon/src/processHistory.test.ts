@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import type { ThreadSnapshot } from "./types.js";
-import { restoreToolHistory, retainProcessItems } from "./processHistory.js";
+import { applyDelayedPreview, restoreToolHistory, retainLiveTail, retainProcessItems } from "./processHistory.js";
 
 function history(): ThreadSnapshot {
   return { thread: { id: "t", title: "T", status: "completed" }, pendingRequests: [], items: [
@@ -19,6 +19,27 @@ it("fills missing tools once without reviving reverted turns or replacing newer 
   retainProcessItems(fresh, old);
   retainProcessItems(fresh, old);
   expect(fresh.items.map(i => i.id)).toEqual(["u", "c", "x", "a"]);
+});
+
+it("does not append stale cached commands to a sliding history page", () => {
+  const fresh = history(), old = history();
+  old.items = Array.from({ length: 500 }, (_, i) => ({ id: String(i), kind: "command", turnId: "one" }));
+  old.items.push({ id: "live", kind: "agent", turnId: "one", status: "commentary" });
+  fresh.items = old.items.slice(-61, -1);
+  retainLiveTail(fresh, old, "one");
+  expect(fresh.items).toEqual(old.items.slice(-61));
+  const newer = history();
+  newer.items = [{ id: "newest", kind: "command", turnId: "one", createdAt: "2026-12-01T00:00:00Z" }];
+  retainLiveTail(newer, fresh, "one");
+  expect(newer.items.map(item => item.id)).toEqual(["newest"]);
+});
+
+it("rejects a delayed preview when the runtime has moved to another turn", () => {
+  const initial = history(), updated = history();
+  initial.thread.activeTurnId = "two";
+  initial.items.push({ id: "new", kind: "user", turnId: "two" });
+  expect(applyDelayedPreview(initial, updated, "one")).toBe(false);
+  expect(initial.items.at(-1)?.id).toBe("new");
 });
 
 it("recovers legacy tool names only for matching visible turns and ignores incomplete lines", async () => {

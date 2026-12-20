@@ -25,7 +25,7 @@ import { ExternalCodexController } from "./externalCodex.js";
 import { ThreadActivityTracker, type ThreadActivity } from "./threadActivity.js";
 import { ThreadIndexReconciler } from "./threadIndex.js";
 import { threadForkSchema } from "./threadFork.js";
-import { retainProcessItems, restoreToolHistory } from "./processHistory.js";
+import { retainLiveTail, retainProcessItems, restoreToolHistory } from "./processHistory.js";
 import { continuationSchema } from "./profileContinuation.js";
 import { runWorkspaceCommand } from "./workspaceCommand.js";
 import { resolveServerDirectory, resolveServerPath } from "./serverDirectory.js";
@@ -107,16 +107,24 @@ function publicThread(thread: ThreadSummary): ThreadSummary {
 }
 
 async function refreshedSnapshot(id: string) {
-  const snapshot = await codex.readPreview(id);
-  const previous = snapshots.get(id);
-  if (previous && snapshot.thread.historyMode === "paginated") {
-    const active = snapshot.thread.activeTurnId;
-    if (active) retainProcessItems(snapshot, { ...previous, items: previous.items.filter(item => item.turnId === active) });
-  } else retainProcessItems(snapshot, previous);
+  const snapshot = await codex.readPreview(id, initial => {
+    // The page may finish during enrichment, after subscription, or after a
+    // different snapshot has already replaced this one (including revert).
+    if (snapshots.get(id) === initial) {
+      broadcast({ type: "thread_snapshot", eventId: randomUUID(), snapshot: publicSnapshot(initial) }, id);
+    }
+  });
+  if (snapshot.thread.historyMode !== "paginated") retainProcessItems(snapshot, snapshots.get(id));
   if (snapshot.historyDetail === "summary" || snapshot.thread.historyMode === "legacy") {
     await restoreToolHistory(snapshot).catch(() => { /* An unavailable rollout must not block history. */ });
   }
   return snapshot;
+}
+
+function cachePreview(snapshot: ThreadSnapshot) {
+  const { id, activeTurnId, historyMode } = snapshot.thread;
+  if (historyMode === "paginated" && activeTurnId) retainLiveTail(snapshot, snapshots.get(id), activeTurnId);
+  snapshots.set(id, snapshot);
 }
 
 function publicSnapshot(snapshot: ThreadSnapshot): ThreadSnapshot {
@@ -393,27 +401,27 @@ function updateSnapshot(event: ConsoleEvent): void {
   } else if (method === "item/agentMessage/delta") {
     const itemId = String(params.itemId ?? params.id ?? "streaming-agent");
     let item = snapshot.items.find((candidate) => candidate.id === itemId);
-    if (!item) { item = { id: itemId, turnId: turnId ?? snapshot.thread.activeTurnId, kind: "agent", text: "" }; snapshot.items.push(item); }
+    if (!item) { item = { id: itemId, turnId: turnId ?? snapshot.thread.activeTurnId, createdAt: event.receivedAt, kind: "agent", text: "" }; snapshot.items.push(item); }
     item.text = `${item.text ?? ""}${String(params.delta ?? params.text ?? "")}`;
   } else if (method === "item/reasoning/summaryTextDelta" || method === "item/reasoning/textDelta") {
     const itemId = String(params.itemId ?? params.id ?? "streaming-reasoning");
     let item = snapshot.items.find((candidate) => candidate.id === itemId);
-    if (!item) { item = { id: itemId, kind: "reasoning", title: "Reasoning", text: "" }; snapshot.items.push(item); }
+    if (!item) { item = { id: itemId, turnId: turnId ?? snapshot.thread.activeTurnId, createdAt: event.receivedAt, kind: "reasoning", title: "Reasoning", text: "" }; snapshot.items.push(item); }
     item.text = `${item.text ?? ""}${String(params.delta ?? params.text ?? "")}`;
   } else if (method === "item/plan/delta") {
     const itemId = String(params.itemId ?? params.id ?? "streaming-plan");
     let item = snapshot.items.find((candidate) => candidate.id === itemId);
-    if (!item) { item = { id: itemId, kind: "plan", title: "Plan", text: "", status: "inProgress" }; snapshot.items.push(item); }
+    if (!item) { item = { id: itemId, turnId: turnId ?? snapshot.thread.activeTurnId, createdAt: event.receivedAt, kind: "plan", title: "Plan", text: "", status: "inProgress" }; snapshot.items.push(item); }
     item.text = `${item.text ?? ""}${String(params.delta ?? "")}`;
   } else if (method === "item/commandExecution/outputDelta" || method === "command/exec/outputDelta") {
     const itemId = String(params.itemId ?? params.id ?? "streaming-command");
     let item = snapshot.items.find((candidate) => candidate.id === itemId);
-    if (!item) { item = { id: itemId, kind: "command", title: "Command", output: "" }; snapshot.items.push(item); }
+    if (!item) { item = { id: itemId, turnId: turnId ?? snapshot.thread.activeTurnId, createdAt: event.receivedAt, kind: "command", title: "Command", output: "" }; snapshot.items.push(item); }
     item.output = `${item.output ?? ""}${String(params.delta ?? params.output ?? "")}`;
   } else if (method === "item/fileChange/outputDelta") {
     const itemId = String(params.itemId ?? params.id ?? "streaming-file-change");
     let item = snapshot.items.find((candidate) => candidate.id === itemId);
-    if (!item) { item = { id: itemId, kind: "file_change", title: "File change", diff: "", status: "inProgress" }; snapshot.items.push(item); }
+    if (!item) { item = { id: itemId, turnId: turnId ?? snapshot.thread.activeTurnId, createdAt: event.receivedAt, kind: "file_change", title: "File change", diff: "", status: "inProgress" }; snapshot.items.push(item); }
     item.diff = `${item.diff ?? ""}${String(params.delta ?? "")}`;
   } else if ((method === "item/started" || method === "item/completed") && params.item && typeof params.item === "object") {
     const mapped = itemFromRaw(params.item, event.receivedAt);
@@ -499,11 +507,13 @@ async function refreshThreadActivities(): Promise<void> {
 
     const isObservedExternalRun = activity.status === "running" && activity.activitySource === "external" && [...subscriptions.values()].includes(thread.id);
     const justFinishedExternalRun = changed && previous?.status === "running" && activity.status !== "running" && [...subscriptions.values()].includes(thread.id);
-    if (isObservedExternalRun || justFinishedExternalRun) {
+    // Do not keep replacing a pending preview on every external polling tick.
+    const loading = isObservedExternalRun && snapshot?.items.some(item => item.recentProcessState === "loading");
+    if ((isObservedExternalRun && !loading) || justFinishedExternalRun) {
       try {
         const fresh = await refreshedSnapshot(thread.id);
         fresh.thread = { ...fresh.thread, ...thread };
-        snapshots.set(thread.id, fresh);
+        cachePreview(fresh);
         broadcast({ type: "thread_snapshot", eventId: randomUUID(), snapshot: publicSnapshot(fresh) }, thread.id);
       } catch {
         // The rollout activity remains authoritative while another process owns the writer lock.
@@ -965,7 +975,7 @@ async function buildServer(): Promise<void> {
         snapshot.thread.runtimeSettings = codex.forThread(snapshot.thread.id).runtimeSettings(snapshot.thread.id) ?? snapshot.thread.runtimeSettings;
       }
       snapshot.thread.canRetry = !archivedIds.has(snapshot.thread.id) && !isTurnActiveStatus(snapshot.thread.status) && codex.forThread(snapshot.thread.id).controlsThread(snapshot.thread.id);
-      knownThreads.set(snapshot.thread.id, snapshot.thread); snapshots.set(snapshot.thread.id, snapshot);
+      knownThreads.set(snapshot.thread.id, snapshot.thread); cachePreview(snapshot);
       return ok(request, publicSnapshot(snapshot));
     } catch (error) {
       const message = error instanceof Error ? error.message : "无法读取线程";
@@ -1203,7 +1213,7 @@ async function buildServer(): Promise<void> {
               snapshot = await refreshedSnapshot(action.threadId);
               snapshot.thread = await activityTracker.enrich(snapshot.thread);
               knownThreads.set(snapshot.thread.id, snapshot.thread);
-              snapshots.set(action.threadId, snapshot);
+              cachePreview(snapshot);
             }
             sendToSockets([socket], { type: "thread_snapshot", eventId: randomUUID(), snapshot: publicSnapshot(snapshot) });
             const queue = queuedTurns.get(action.threadId) ?? [];

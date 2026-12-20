@@ -6,6 +6,42 @@ function processItem(item: TimelineItem) {
     !(item.kind === "agent" && (item.status === "final_answer" || item.status === "final"));
 }
 
+// A paginated preview intentionally omits most of the turn. Only carry over
+// the live suffix past the persisted page, never append the omitted prefix.
+export function retainLiveTail(snapshot: ThreadSnapshot, previous: ThreadSnapshot | undefined, turnId: string) {
+  if (!previous || previous.thread.id !== snapshot.thread.id) return;
+  const current = snapshot.items.filter(item => item.turnId === turnId);
+  const last = current.at(-1);
+  const recent = previous.items.slice(-60).filter(item => item.turnId === turnId);
+  if (!last) {
+    if (snapshot.thread.activeTurnId === turnId) snapshot.items.push(...recent);
+    return;
+  }
+  if (snapshot.items.at(-1) !== last) return;
+  const present = new Set(current.map(item => item.id));
+  const overlap = recent.findIndex(item => item.id === last.id);
+  const missing = recent.slice(overlap + 1).filter(item =>
+    !present.has(item.id) && (item.createdAt && last.createdAt
+      ? item.createdAt > last.createdAt || (item.createdAt === last.createdAt && overlap >= 0)
+      : overlap >= 0));
+  snapshot.items.push(...missing);
+}
+
+export function applyDelayedPreview(initial: ThreadSnapshot, updated: ThreadSnapshot, turnId: string) {
+  if (initial.thread.id !== updated.thread.id ||
+      (initial.thread.activeTurnId && initial.thread.activeTurnId !== turnId) ||
+      (initial.items.at(-1)?.turnId !== turnId && initial.thread.activeTurnId !== turnId) ||
+      updated.items.at(-1)?.turnId !== turnId) return false;
+  // The response was in flight while the browser could already receive
+  // events. Keep current activity, approval, plan and streaming state.
+  retainLiveTail(updated, initial, turnId);
+  initial.items = updated.items;
+  const changes = new Map(updated.changedFiles?.map(file => [file.path, file]));
+  for (const file of initial.changedFiles ?? []) changes.set(file.path, file);
+  initial.changedFiles = [...changes.values()];
+  return true;
+}
+
 // Only fill gaps in turns still present in the authoritative history. A revert
 // must never resurrect a deleted turn, prompt or final response.
 export function retainProcessItems(snapshot: ThreadSnapshot, previous?: ThreadSnapshot) {

@@ -43,6 +43,35 @@ async function openConsole(page: Page, onSend: (action: Record<string, unknown>,
   return errors;
 }
 
+test("loads the newest process page first, including when automatic reading failed", async ({page}) => {
+  const data = { ...snapshot, items: [{ ...snapshot.items[0]!, turnId: "turn", deferredProcess: true, recentProcessState: "failed" }, snapshot.items[1]!] };
+  await openConsole(page, () => {}, data);
+  await page.route("**/process/turn*", route => {
+    const query = new URL(route.request().url()).searchParams;
+    const command = query.get("direction") === "older" && !query.has("cursor") ? "newest" : "stale";
+    return route.fulfill({ json: { ok: true, data: { items: [{ id: "cmd", kind: "command", command }], nextCursor: null } } });
+  });
+  await page.getByRole("button", { name: "重新读取最新执行过程" }).click();
+  await expect(page.locator(".command-card")).toContainText("newest");
+});
+
+test("reconnect replaces a large timeline with a short summary and then the newest live tail", async ({ page }) => {
+  let emit = (_event: unknown) => {};
+  const history = Array.from({ length: 500 }, (_, i) => ({ id: "m" + i, kind: "agent", status: "commentary", text: "Step " + i }));
+  const errors = await openConsole(page, (_action, send) => { emit = send; }, { ...snapshot, items: [...history, ...snapshot.items] });
+  await resend(page);
+  const active = { ...thread, status: "running", historyMode: "paginated", activeTurnId: "turn" };
+  const user = { ...snapshot.items[0], turnId: "turn", deferredProcess: true };
+  const update = (items: unknown[]) => emit({ type: "thread_snapshot", snapshot: { thread: active, items, pendingRequests: [] } });
+  update([{ ...user, recentProcessState: "loading" }, snapshot.items[1]]);
+  await expect(page.getByRole("status").filter({ hasText: "正在读取最新执行记录" })).toBeVisible();
+  update([{ ...user, deferredProcessCursor: "older" }, snapshot.items[1], { id: "cmd", turnId: "turn", kind: "command", command: "latest command" }]);
+  await expect(page.locator(".command-card")).toContainText("latest command");
+  await expect(page.locator(".final-agent-message, .command-card").last()).toHaveClass(/command-card/);
+  await expect(page.getByText("正在读取最新执行记录…")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test("loads older process only when expanded, including the second page", async ({page}) => {
   const data = { ...snapshot, items: [{ ...snapshot.items[0]!, turnId: "turn", deferredProcess: true }, snapshot.items[1]!] };
   await openConsole(page, () => {}, data);
@@ -55,6 +84,8 @@ test("loads older process only when expanded, including the second page", async 
   await page.getByRole("button", {name:"展开执行过程"}).click();
   await page.getByRole("button", {name:"加载更多执行明细"}).click();
   await expect(page.locator(".command-card")).toHaveCount(2);
+  await expect(page.locator(".command-card").first()).toContainText("date");
+  await expect(page.locator(".command-card").last()).toContainText("pwd");
   expect(calls).toBe(2);
 });
 
