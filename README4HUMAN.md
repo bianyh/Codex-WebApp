@@ -76,6 +76,10 @@ Configuration is supplied through environment variables:
 | `CODEX_COMMAND` | `codex` | Codex executable. Use an absolute path with version managers. |
 | `CODEX_OFFICIAL_PROXY_URL` | unset | HTTP proxy for the isolated official ChatGPT Codex profile, such as a local Clash HTTP proxy. It is passed only to that Codex process. |
 | `CODEX_OFFICIAL_HOME` | `$CODEX_CONSOLE_DATA_DIR/profiles/official/codex-home` | Optional isolated Codex data directory for official-account login and threads. Keep it outside the repository. |
+| `CODEX_AGY_COMMAND` | `agy` | Optional Google Antigravity CLI executable for the `antigravity` ACP profile. |
+| `CODEX_AGY_ENABLED` | auto (`true` if `agy` is on `PATH`) | Set to `0`/`false` to disable or `1`/`true` to force-enable the Antigravity ACP adapter. |
+| `CODEX_DSH_COMMAND` | `dsh` (or Windows Desktop `dsh.cmd`) | Optional DeepSeek Harness CLI executable for the `dsh` ACP profile. |
+| `CODEX_DSH_ENABLED` | auto (`true` if `dsh` is detected) | Set to `0`/`false` to disable or `1`/`true` to force-enable the DeepSeek Harness ACP adapter. |
 | `CODEX_CONSOLE_SHELL` | `$SHELL` or `/bin/bash` (`powershell.exe` on Windows) | Shell executable used by the direct command window. Supports POSIX shells (`-c`), PowerShell/`pwsh`, and `cmd.exe`. |
 | `CODEX_CONSOLE_LIBREOFFICE` | `libreoffice` (`soffice` on Windows) | Optional LibreOffice executable used for Word and PowerPoint previews; use its absolute path if it is not on the daemon's `PATH`. |
 | `CODEX_CONSOLE_FFMPEG` | `ffmpeg` | Optional FFmpeg executable used for video compatibility playback. |
@@ -108,6 +112,15 @@ The WebApp stores only the model identifier and an optional display name. It pas
 New threads can use either the existing API profile or a separate official ChatGPT profile. Set `CODEX_OFFICIAL_PROXY_URL` in the service environment to a local HTTP proxy that can reach the official authentication service, then start device-code login from the new-thread dialog. The official profile receives its own `CODEX_HOME` under the daemon data directory by default. It does not read API keys or base URLs inherited from the service environment, and its proxy settings do not alter the existing API profile. Existing API threads remain assigned to the API profile.
 
 To continue a conversation under the other profile, select the account badge above the messages or open the thread actions menu. Choose all turns or the last 1, 10, or 30 turns, then select a target model. The app creates a separate thread in the same directory and keeps the original thread intact. Only the text of questions and visible final answers carries over. Reattach any files or images you need. Tool logs, goals, and queued instructions stay in the original thread. When you send a message, the selected history becomes context for the new provider. Check it for sensitive information first.
+
+### Optional ACP adapters (Google Antigravity & DeepSeek Harness)
+
+When installed locally, Codex WebApp can also talk to **Google Antigravity** (`agy acp --stdio`) and **DeepSeek Harness** (`dsh --profile acp`) through an isolated stdio ACP-to-Codex-App-Server bridge (`apps/daemon/src/agyBridge.ts`).
+
+- **Zero impact when absent**: If neither `agy` nor `dsh` is installed (or if `CODEX_AGY_ENABLED=0` / `CODEX_DSH_ENABLED=0`), those profiles stay disabled, do not spawn background processes, do not block `/api/healthz`, and are hidden from the New Thread and Settings dialogs.
+- **Auto-detection**: `agy` is detected from `PATH` (or `CODEX_AGY_COMMAND`). `dsh` is detected from `PATH`, `CODEX_DSH_COMMAND`, or the standard Windows DeepSeek Harness desktop installation (`%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd`, resolved directly to `DeepSeek Harness.exe` with `ELECTRON_RUN_AS_NODE=1` without invoking `cmd.exe`).
+- **Supported capabilities**: Live model discovery (including DSH's grouped DeepSeek API / Account models and `reasoning_effort` levels), streaming thoughts and replies, tool call cards, interactive approval prompts, turn interruption, token usage, rename, and archive.
+- **Boundaries**: Sign in with `agy login` or DeepSeek Harness locally before using those profiles. Cross-account continuation via Codex rollout transcripts only applies between the Codex `api` and `official` profiles.
 
 ### Changing permissions in an existing conversation
 

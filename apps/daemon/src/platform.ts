@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { statSync } from "node:fs";
 import path from "node:path";
 export { resolveCommandForSpawn } from "./spawnCommand.mjs";
 
@@ -81,6 +82,45 @@ export function childSystemEnv(
     if (value !== undefined) env[key] = value;
   }
   return env;
+}
+
+function isRegularFile(filename: string): boolean {
+  try {
+    return statSync(filename).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function hasCommandInPath(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!command.trim()) return false;
+  if (platform === "win32") {
+    const hasPathPart = command.includes("\\") || command.includes("/") || /^[A-Za-z]:/.test(command);
+    const ext = path.win32.extname(command).toLowerCase();
+    const pathExts = (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+      .split(";")
+      .map((item) => item.trim().toLowerCase())
+      .filter((item) => item.startsWith("."));
+    const probe = (basePath: string) =>
+      ext ? isRegularFile(basePath) : pathExts.some((suffix) => isRegularFile(basePath + suffix));
+    if (hasPathPart) return probe(command);
+    const pathEnv = env.Path ?? env.PATH ?? "";
+    for (const rawDir of pathEnv.split(";")) {
+      const dir = rawDir.trim().replace(/^"(.*)"$/, "$1");
+      if (dir && probe(path.win32.join(dir, command))) return true;
+    }
+    return false;
+  }
+  if (command.includes("/")) return isRegularFile(command);
+  const pathEnv = env.PATH ?? "";
+  for (const dir of pathEnv.split(":")) {
+    if (dir && isRegularFile(path.posix.join(dir, command))) return true;
+  }
+  return false;
 }
 
 export function terminateProcessTree(

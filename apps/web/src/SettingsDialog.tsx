@@ -80,6 +80,38 @@ export function SettingsDialog({
         </header>
         <div className="settings-body">
           <OfficialAccount profiles={profiles} />
+          {profiles.status?.antigravity?.configured && (
+            <section className="official-login-card" aria-label="Gemini (反重力) 状态">
+              <div>
+                <strong>
+                  {profiles.status.antigravity.signedIn
+                    ? "Gemini (反重力 / agy) 已连接"
+                    : "Gemini (反重力 / agy) 未就绪"}
+                </strong>
+              </div>
+              <small>
+                {profiles.status.antigravity.signedIn
+                  ? "已通过本机 agy ACP 桥接接入，可在“新建线程”中选择 Gemini (反重力) 及全部可用模型。"
+                  : "已检测到 agy CLI，但 ACP 桥接未就绪。请确认已在终端执行 agy login 登录。"}
+              </small>
+            </section>
+          )}
+          {profiles.status?.dsh?.configured && (
+            <section className="official-login-card" aria-label="DeepSeek (DSH) 状态">
+              <div>
+                <strong>
+                  {profiles.status.dsh.signedIn
+                    ? "DeepSeek Harness (DSH) 已连接"
+                    : "DeepSeek Harness (DSH) 未就绪"}
+                </strong>
+              </div>
+              <small>
+                {profiles.status.dsh.signedIn
+                  ? "已通过本机 dsh --profile acp 接入，可在“新建线程”中选择 DeepSeek (DSH) 模型与推理强度。"
+                  : "已检测到 DSH，但 ACP 桥接未就绪。请确认本机 DeepSeek Harness 可正常运行。"}
+              </small>
+            </section>
+          )}
           <section className="settings-section">
             <div className="settings-section-title">
               <Palette size={16} />

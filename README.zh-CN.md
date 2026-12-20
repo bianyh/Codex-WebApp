@@ -61,6 +61,7 @@ codex-console-runtime
 - 适配手机、平板和桌面浏览器的 Codex 风格响应式对话界面。
 - 点击会话顶部的账号标签，可将全部或最近几轮文字问答带到另一账号继续对话，原会话独立保留。
 - API 账号与官方 ChatGPT Codex 账号可分别使用；官方账号数据隔离，并可通过本机代理在 WebApp 内启动登录。
+- 可选的本机 ACP 适配器，支持接入 Google Antigravity（`agy`）与 DeepSeek Harness（`dsh`）：本机已安装时自动发现，未安装时完全不启用，不影响原有 Codex 功能与界面。
 - 密码登录、Argon2id 密码哈希和 HttpOnly 会话 Cookie。
 - 可在服务器任意已有目录创建线程，并支持恢复、分支、归档和切换线程。
 - 实时显示 Turn 状态、审批请求、用户输入请求和其他 Codex 窗口的活动。

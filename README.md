@@ -60,6 +60,7 @@ official codex app-server -> local projects and tools
 
 - Responsive Codex-style conversation UI for phones, tablets, and desktops.
 - Separate local API and official ChatGPT Codex profiles, with isolated official-account login through a locally configured proxy.
+- Optional local ACP adapters for Google Antigravity (`agy`) and DeepSeek Harness (`dsh`): auto-detected when installed locally and completely inactive when absent, without changing existing Codex behavior.
 - Continue a conversation under the other profile in a separate thread with all or selected recent text turns.
 - Password login with Argon2id password hashing and HttpOnly session cookies.
 - Create threads in any existing server directory, then resume, fork, archive, and switch between them.
