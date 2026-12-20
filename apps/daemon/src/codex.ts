@@ -240,8 +240,10 @@ export class CodexProcess {
   constructor(private readonly options: {
     remote?: CodexProfile;
     restored?: (state: RuntimeState) => void;
+    command?: string;
     environment?: NodeJS.ProcessEnv;
     args?: string[];
+    rawArgs?: boolean;
     prepare?: () => Promise<void>;
     quiet?: boolean;
   } = {}) {}
@@ -366,9 +368,13 @@ export class CodexProcess {
     if (this.stopping) throw new Error("Codex app-server stopped");
     return new Promise((resolve, reject) => {
       const env = this.options.environment ?? process.env;
+      const command = this.options.command ?? config.codexCommand;
+      const args = this.options.rawArgs
+        ? [...(this.options.args ?? [])]
+        : ["app-server", "--listen", "stdio://", ...(this.options.args ?? [])];
       const spec = resolveCommandForSpawn(
-        config.codexCommand,
-        ["app-server", "--listen", "stdio://", ...this.options.args ?? []],
+        command,
+        args,
         env,
       );
       const child = spawn(spec.command, spec.args, {

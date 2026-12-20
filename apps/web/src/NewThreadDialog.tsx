@@ -34,6 +34,8 @@ export function NewThreadDialog({
   const [permissions, setPermissions] = useState<PermissionUpdate>({ sandbox: "workspace-write", approvalPolicy: "on-request" });
   const [profile, setProfile] = useState<CodexProfile>("api");
   const officialSignedIn = profiles.status?.official.signedIn === true;
+  const antigravity = profiles.status?.antigravity;
+  const antigravitySignedIn = antigravity?.signedIn === true;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const create = async () => {
@@ -79,9 +81,22 @@ export function NewThreadDialog({
               }}>
                 <option value="api">API 账号</option>
                 <option value="official">官方账号</option>
+                <option value="antigravity">Gemini (反重力)</option>
               </select>
             </label>
             {profile === "official" && <OfficialAccount profiles={profiles} />}
+            {profile === "antigravity" && !antigravitySignedIn && (
+              <div className="official-login-card" aria-label="Antigravity 状态">
+                <div><strong>Gemini (反重力 / agy)</strong></div>
+                <small>
+                  {!antigravity
+                    ? "正在检查本机 agy CLI 状态…"
+                    : !antigravity.configured
+                      ? "未检测到本机 agy CLI。请安装 Antigravity CLI，或设置 CODEX_AGY_COMMAND 后重启服务。"
+                      : "agy ACP 桥接尚未就绪，请确认已在终端运行 agy login 登录 Google 账号。"}
+                </small>
+              </div>
+            )}
           </div>
           <label className="field-label">
             <Folder size={14} />
@@ -111,7 +126,12 @@ export function NewThreadDialog({
           </button>
           <button
             className="primary-button"
-            disabled={!cwd.trim() || busy || (profile === "official" && !officialSignedIn)}
+            disabled={
+              !cwd.trim() ||
+              busy ||
+              (profile === "official" && !officialSignedIn) ||
+              (profile === "antigravity" && !antigravitySignedIn)
+            }
             onClick={() => void create()}
           >
             {busy ? "正在创建…" : "创建线程"}

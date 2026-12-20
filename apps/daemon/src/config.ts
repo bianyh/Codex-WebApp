@@ -1,6 +1,17 @@
 import os from "node:os";
 import path from "node:path";
-import { defaultLibreOfficeCommand, defaultShellCommand } from "./platform.js";
+import { defaultLibreOfficeCommand, defaultShellCommand, hasCommandInPath } from "./platform.js";
+
+function resolveAgyEnabled(command: string): boolean {
+  const flag = process.env.CODEX_AGY_ENABLED?.trim().toLowerCase();
+  if (flag === "0" || flag === "false" || flag === "no" || flag === "off") return false;
+  if (flag === "1" || flag === "true" || flag === "yes" || flag === "on") return true;
+  if (process.env.CODEX_AGY_COMMAND?.trim()) return true;
+  if (process.env.VITEST) return false;
+  return hasCommandInPath(command);
+}
+
+const agyCommand = process.env.CODEX_AGY_COMMAND ?? "agy";
 
 export const config = {
   host: process.env.CODEX_CONSOLE_HOST ?? "127.0.0.1",
@@ -8,6 +19,8 @@ export const config = {
   origin: process.env.CODEX_CONSOLE_ORIGIN ?? "",
   dataDir: process.env.CODEX_CONSOLE_DATA_DIR ?? path.join(os.homedir(), ".local", "state", "codex-console"),
   codexCommand: process.env.CODEX_COMMAND ?? "codex",
+  agyCommand,
+  agyEnabled: resolveAgyEnabled(agyCommand),
   officialCodexHome: process.env.CODEX_OFFICIAL_HOME ?? path.join(process.env.CODEX_CONSOLE_DATA_DIR ?? path.join(os.homedir(), ".local", "state", "codex-console"), "profiles", "official", "codex-home"),
   officialProxyUrl: process.env.CODEX_OFFICIAL_PROXY_URL ?? "",
   shellCommand: defaultShellCommand(),

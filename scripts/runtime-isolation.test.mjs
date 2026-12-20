@@ -75,6 +75,7 @@ it.skipIf(process.platform !== "linux" && process.platform !== "win32")("reattac
       LOCALAPPDATA: process.env.LOCALAPPDATA,
     } : {}),
     HOME: dir, PATH: process.env.PATH, CODEX_CWD: dir, CODEX_COMMAND: path.join(dir, "mock.mjs"),
+    CODEX_AGY_ENABLED: "0",
     CODEX_CONSOLE_DATA_DIR: path.join(dir, "data"), CODEX_CONSOLE_RUNTIME_DIR: path.join(dir, "ipc"),
     CODEX_OFFICIAL_PROXY_URL: "http://127.0.0.1:1", CODEX_CONSOLE_PORT: String(port), LOG_LEVEL: "error",
   };

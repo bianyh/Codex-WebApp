@@ -1,6 +1,8 @@
 import type { RuntimeState } from "./runtimeLink.js";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { z } from "zod";
 import { config } from "./config.js";
@@ -12,14 +14,30 @@ import { permissionsFromRuntime } from "./permissions.js";
 import { isWindows, sameHostPath } from "./platform.js";
 import { resolveServerDirectory } from "./serverDirectory.js";
 
-const cursorSchema = z.object({ api: z.string().nullable(), official: z.string().nullable() });
+const cursorSchema = z.object({
+  api: z.string().nullable(),
+  official: z.string().nullable(),
+  antigravity: z.string().nullable().optional(),
+});
 type ProfileCursor = z.infer<typeof cursorSchema>;
 
 function decodeCursor(value?: string): Partial<ProfileCursor> {
   if (!value) return {};
-  if (!value.startsWith("profiles:")) return { api: value, official: null };
+  if (!value.startsWith("profiles:")) return { api: value, official: null, antigravity: null };
   const raw = Buffer.from(value.slice("profiles:".length), "base64url").toString("utf8");
   return cursorSchema.parse(JSON.parse(raw));
+}
+
+function agyBridgeLaunch(): { command: string; args: string[] } {
+  const selfPath = fileURLToPath(import.meta.url);
+  const ext = path.extname(selfPath);
+  const bridgePath = path.join(path.dirname(selfPath), `agyBridge${ext}`);
+  if (ext === ".ts") {
+    const req = createRequire(import.meta.url);
+    const tsxUrl = pathToFileURL(req.resolve("tsx")).href;
+    return { command: process.execPath, args: ["--import", tsxUrl, bridgePath] };
+  }
+  return { command: process.execPath, args: [bridgePath] };
 }
 
 export function officialCodexEnvironment(base: NodeJS.ProcessEnv, home: string, proxyUrl: string): NodeJS.ProcessEnv {
@@ -55,7 +73,9 @@ export async function prepareOfficialHome(home: string, apiHome: string, proxy: 
 export class CodexProfiles {
   readonly api: CodexProcess;
   readonly official: CodexProcess;
+  readonly antigravity: CodexProcess;
   readonly configured: boolean;
+  readonly antigravityConfigured: boolean;
   private readonly owners = new Map<string, CodexProfile>();
   private readonly metadata = new Map<string, Promise<ThreadSummary>>();
   private readonly listeners = new Set<(event: ConsoleEvent) => void>();
@@ -63,13 +83,14 @@ export class CodexProfiles {
   private startingLogin = false;
   private loginExpiry?: NodeJS.Timeout;
 
-  constructor(processes: { api?: CodexProcess; official?: CodexProcess; restore?: (profile: CodexProfile, state: RuntimeState) => void } = {}) {
+  constructor(processes: { api?: CodexProcess; official?: CodexProcess; antigravity?: CodexProcess; restore?: (profile: CodexProfile, state: RuntimeState) => void } = {}) {
     const { officialCodexHome: home, officialProxyUrl: proxy } = config;
     const apiEnv = { ...process.env };
     delete apiEnv.CODEX_OFFICIAL_PROXY_URL;
     delete apiEnv.CODEX_OFFICIAL_HOME;
     delete apiEnv.CODEX_CONSOLE_RUNTIME_DIR;
     this.configured = Boolean(proxy.trim() || processes.official);
+    this.antigravityConfigured = Boolean(processes.antigravity || (!processes.api && !processes.official && config.agyEnabled));
     const remote = (profile: CodexProfile) => processes.restore ? {
       remote: profile,
       restored: (state: RuntimeState) => {
@@ -95,13 +116,23 @@ export class CodexProfiles {
       args: ["-c", 'model_provider="openai"', "-c", 'forced_login_method="chatgpt"', "-c", 'cli_auth_credentials_store="file"'],
       quiet: true,
     });
+    const agyLaunch = agyBridgeLaunch();
+    this.antigravity = processes.antigravity ?? new CodexProcess({
+      ...remote("antigravity"),
+      command: agyLaunch.command,
+      args: agyLaunch.args,
+      rawArgs: true,
+      environment: { ...apiEnv, CODEX_AGY_COMMAND: config.agyCommand, CODEX_CONSOLE_DATA_DIR: config.dataDir },
+      quiet: true,
+    });
     this.forwardEvents(this.api, "api");
     this.forwardEvents(this.official, "official");
+    this.forwardEvents(this.antigravity, "antigravity");
   }
 
   get version() { return this.api.version; }
   get capabilities() { return this.api.capabilities; }
-  get pids() { return [this.api.pid, this.official.pid]; }
+  get pids() { return [this.api.pid, this.official.pid, this.antigravity.pid]; }
   get loginPending() { return this.startingLogin || Boolean(this.loginId); }
 
   private remember(thread: ThreadSummary, profile: CodexProfile): ThreadSummary {
@@ -147,22 +178,31 @@ export class CodexProfiles {
   }
 
   async start() {
-    await Promise.all([this.api.start(), this.configured ? this.official.start() : undefined]);
+    await Promise.all([
+      this.api.start(),
+      this.configured ? this.official.start() : undefined,
+      this.antigravityConfigured ? this.antigravity.start().catch(() => undefined) : undefined,
+    ]);
   }
 
   async stop() {
     this.endLogin();
-    await Promise.all([this.api.stop(), this.official.stop()]);
+    await Promise.all([this.api.stop(), this.official.stop(), this.antigravity.stop()]);
   }
 
   async status(profile: CodexProfile): Promise<ProfileStatus> {
     const unavailable = { available: false, signedIn: false };
     if (profile === "official" && !this.configured) return unavailable;
+    if (profile === "antigravity" && !this.antigravityConfigured) return unavailable;
     try {
       const result = await this[profile].request("account/read", { refreshToken: false }, 8000) as {
         account?: { type?: string } | null; requiresOpenaiAuth?: boolean;
       };
-      const signedIn = profile === "official" ? result.account?.type === "chatgpt" : Boolean(result.account || result.requiresOpenaiAuth === false);
+      const signedIn = profile === "official"
+        ? result.account?.type === "chatgpt"
+        : profile === "antigravity"
+          ? result.account?.type === "antigravity"
+          : Boolean(result.account || result.requiresOpenaiAuth === false);
       return { available: true, signedIn };
     } catch { return unavailable; }
   }
@@ -203,27 +243,32 @@ export class CodexProfiles {
     if (profile === "official" && !(await this.status(profile)).signedIn) {
       throw new Error("请先在设置中登录官方 Codex 账号");
     }
+    if (profile === "antigravity" && !(await this.status(profile)).signedIn) {
+      throw new Error("Antigravity (agy) 未就绪，请先在终端运行 agy login 登录");
+    }
   }
 
   async listThreadPage(input: Parameters<CodexProcess["listThreadPage"]>[0], options: { useStateDbOnly?: boolean } = {}) {
     const cursors = decodeCursor(input.cursor);
     const load = async (profile: CodexProfile) => {
       const cursor = cursors[profile];
-      if (cursor === null || (profile === "official" && !this.configured)) return null;
+      if (cursor === null || (profile === "official" && !this.configured) || (profile === "antigravity" && !this.antigravityConfigured)) return null;
       const page = await this[profile].listThreadPage({ ...input, cursor }, options);
       return { threads: page.threads.map((thread) => this.remember(thread, profile)), nextCursor: page.nextCursor };
     };
-    const [a, b] = await Promise.allSettled([load("api"), load("official")]);
+    const [a, b, c] = await Promise.allSettled([load("api"), load("official"), load("antigravity")]);
     const api = a.status === "fulfilled" ? a.value : null;
     const official = b.status === "fulfilled" ? b.value : null;
-    if (!api && !official) {
+    const antigravity = c.status === "fulfilled" ? c.value : null;
+    if (!api && !official && !antigravity) {
       if (a.status === "rejected") throw a.reason;
       if (b.status === "rejected") throw b.reason;
+      if (c.status === "rejected") throw c.reason;
     }
-    const threads = [...api?.threads ?? [], ...official?.threads ?? []]
+    const threads = [...api?.threads ?? [], ...official?.threads ?? [], ...antigravity?.threads ?? []]
       .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
-    const next = { api: api?.nextCursor ?? null, official: official?.nextCursor ?? null };
-    const nextCursor = next.api || next.official ? "profiles:" + Buffer.from(JSON.stringify(next)).toString("base64url") : null;
+    const next = { api: api?.nextCursor ?? null, official: official?.nextCursor ?? null, antigravity: antigravity?.nextCursor ?? null };
+    const nextCursor = next.api || next.official || next.antigravity ? "profiles:" + Buffer.from(JSON.stringify(next)).toString("base64url") : null;
     return { threads, nextCursor };
   }
 
@@ -239,14 +284,21 @@ export class CodexProfiles {
       return this.remember(thread, profile);
     };
     const known = this.owners.get(id);
-    const result = known ? read(known) : read("api").catch(async (error) => {
-      if (!this.configured) throw error;
-      try { return await read("official"); }
-      catch (other) {
-        if (/not found|no rollout|does not exist|线程不存在/i.test(String(other))) throw error;
-        throw other;
+    const result = known ? read(known) : (async () => {
+      const candidates: CodexProfile[] = ["api"];
+      if (this.configured) candidates.push("official");
+      if (this.antigravityConfigured) candidates.push("antigravity");
+      let firstError: unknown;
+      for (const candidate of candidates) {
+        try {
+          return await read(candidate);
+        } catch (error) {
+          if (firstError === undefined) firstError = error;
+          else if (!/not found|no rollout|does not exist|线程不存在/i.test(String(error))) throw error;
+        }
       }
-    });
+      throw firstError;
+    })();
     this.metadata.set(id, result);
     try { return await result; } finally { this.metadata.delete(id); }
   }
@@ -288,6 +340,9 @@ export class CodexProfiles {
 
   async continueThread(id: string, { profile, model, recentTurns }: ContinuationInput) {
     const source = await this.readSummary(id);
+    if (source.profile === "antigravity") {
+      throw new Error("Antigravity 会话暂不支持跨账号续聊，请直接新建会话");
+    }
     if (source.profile === profile) throw new Error("请选择另一个账号");
     const owner = this.forThread(id);
     if (owner.activeTurnId(id) || owner.getPendingRequests(id).length) throw new Error("请先完成当前任务和待处理请求");

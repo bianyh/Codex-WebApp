@@ -80,6 +80,24 @@ export function SettingsDialog({
         </header>
         <div className="settings-body">
           <OfficialAccount profiles={profiles} />
+          {profiles.status?.antigravity && (
+            <section className="official-login-card" aria-label="Gemini (反重力) 状态">
+              <div>
+                <strong>
+                  {profiles.status.antigravity.signedIn
+                    ? "Gemini (反重力 / agy) 已连接"
+                    : "Gemini (反重力 / agy) 未就绪"}
+                </strong>
+              </div>
+              <small>
+                {profiles.status.antigravity.signedIn
+                  ? "已通过本机 agy ACP 桥接接入，可在“新建线程”中选择 Gemini (反重力) 及全部可用模型。"
+                  : profiles.status.antigravity.configured
+                    ? "已检测到 agy CLI，但 ACP 桥接未就绪。请确认已在终端执行 agy login 登录。"
+                    : "未检测到 agy CLI。安装 Antigravity CLI 或配置 CODEX_AGY_COMMAND 后重启即可启用。"}
+              </small>
+            </section>
+          )}
           <section className="settings-section">
             <div className="settings-section-title">
               <Palette size={16} />

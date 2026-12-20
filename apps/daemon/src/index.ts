@@ -156,7 +156,7 @@ function customModelOption(model: string, displayName: string): ModelOption {
 
 function mergeModels(official: ModelOption[], profile: CodexProfile): ModelOption[] {
   const result: ModelOption[] = official.map((entry) => ({ ...entry, profile }));
-  if (profile === "official") return result;
+  if (profile !== "api") return result;
   const known = new Set(official.map((entry) => entry.model));
   for (const entry of getCustomModels()) {
     if (known.has(entry.model)) continue;
@@ -583,7 +583,7 @@ async function buildServer(): Promise<void> {
     await videoPreviews.close();
   });
   daemon.get("/api/healthz", async (request) => {
-    const active = new Set([...codex.api.activeThreadIds, ...codex.official.activeThreadIds]);
+    const active = new Set([...codex.api.activeThreadIds, ...codex.official.activeThreadIds, ...codex.antigravity.activeThreadIds]);
     for (const [id, activity] of lastActivities) if (isTurnActiveStatus(activity.status)) active.add(id);
     return ok(request, {
       ok: true, daemonVersion: "0.1.0", buildRevision: process.env.CODEX_CONSOLE_BUILD_REVISION,
@@ -592,9 +592,11 @@ async function buildServer(): Promise<void> {
       codexVersion: codex.version, appServer: codex.version === "unknown" ? "starting" : "ready",
       officialCodexVersion: codex.official.version,
       officialAppServer: !codex.configured ? "disabled" : codex.official.version === "unknown" ? "starting" : "ready",
+      antigravityVersion: codex.antigravity.version,
+      antigravityAppServer: !codex.antigravityConfigured ? "disabled" : codex.antigravity.version === "unknown" ? "starting" : "ready",
       activeThreads: active.size, activeCommands: runningCommands.size, activeUploads, activeVideoConversions: Number(videoPreviews.busy),
       queuedTurns: [...queuedTurns.values()].reduce((total, queue) => total + queue.length, 0),
-      pendingRequests: codex.api.pendingCount + codex.official.pendingCount + Number(codex.loginPending),
+      pendingRequests: codex.api.pendingCount + codex.official.pendingCount + codex.antigravity.pendingCount + Number(codex.loginPending),
       turnOperations: turnOperations.size + activeCompactions.size, loadedThreads: snapshots.size,
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
     });
@@ -605,7 +607,7 @@ async function buildServer(): Promise<void> {
   daemon.get<{ Querystring: { profile?: string } }>("/api/models", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     const profile = request.query.profile ?? "api";
-    if (profile !== "official" && profile !== "api") return reply.code(400).send(failure(request, "invalid_profile", "账号类型无效"));
+    if (profile !== "official" && profile !== "api" && profile !== "antigravity") return reply.code(400).send(failure(request, "invalid_profile", "账号类型无效"));
     try {
       await codex.requireLogin(profile);
       const loaded = await codex[profile].listModels();
@@ -627,8 +629,16 @@ async function buildServer(): Promise<void> {
   daemon.get("/api/profiles", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     reply.header("Cache-Control", "no-store");
-    const [api, official] = await Promise.all([codex.status("api"), codex.status("official")]);
-    return ok(request, { api, official: { ...official, proxyConfigured: codex.configured } } satisfies ProfilesStatus);
+    const [api, official, antigravity] = await Promise.all([
+      codex.status("api"),
+      codex.status("official"),
+      codex.status("antigravity"),
+    ]);
+    return ok(request, {
+      api,
+      official: { ...official, proxyConfigured: codex.configured },
+      antigravity: { ...antigravity, configured: codex.antigravityConfigured },
+    } satisfies ProfilesStatus);
   });
   daemon.post("/api/profiles/official/login/start", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
@@ -980,7 +990,7 @@ async function buildServer(): Promise<void> {
       model: z.string().optional(),
       sandbox: z.string().optional(),
       approvalPolicy: z.string().optional(),
-      profile: z.enum(["api", "official"]).optional(),
+      profile: z.enum(["api", "official", "antigravity"]).optional(),
     }).safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send(failure(request, "invalid_thread", "线程工作目录和设置必须有效"));
     let cwd: string | undefined;
@@ -1344,7 +1354,13 @@ if (!cliHandled) {
   let closing = false;
   let connecting = false;
   async function connect() {
-    if (closing || connecting || (codex.api.connected && (!codex.configured || codex.official.connected))) return;
+    if (
+      closing ||
+      connecting ||
+      (codex.api.connected &&
+        (!codex.configured || codex.official.connected) &&
+        (!codex.antigravityConfigured || codex.antigravity.connected))
+    ) return;
     connecting = true;
     try {
       await codex.start();

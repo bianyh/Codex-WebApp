@@ -9,7 +9,9 @@ import { runtimeDir, socketPath } from "./runtimeLink.js";
 
 if (!isWindows) process.umask(0o077);
 const profiles = new CodexProfiles();
-const names = profiles.configured ? ["api", "official"] as const : ["api"] as const;
+const names: Array<"api" | "official" | "antigravity"> = ["api"];
+if (profiles.configured) names.push("official");
+if (profiles.antigravityConfigured) names.push("antigravity");
 await socketPath("api", true);
 
 // Linux abstract sockets and Windows named pipes are released by the kernel
