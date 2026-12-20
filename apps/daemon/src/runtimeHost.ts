@@ -3,6 +3,7 @@ import { createServer, type Socket } from "node:net";
 import { once } from "node:events";
 import type { CodexProcess } from "./codex.js";
 import { CodexFrameTooLarge, CodexJsonlReader } from "./codexJsonl.js";
+import { isWindows } from "./platform.js";
 import { sendFrame, socketPath, type RuntimeQueue, type RuntimeState } from "./runtimeLink.js";
 import type { CodexProfile, ConsoleEvent } from "./types.js";
 
@@ -115,17 +116,20 @@ export async function serveProfile(profile: CodexProfile, codex: CodexProcess) {
     socket.on("data", (chunk: Buffer) => reader.write(chunk));
   }
 
-  const server = createServer(socket => {
+  const accept = (socket: Socket) => {
     socket.on("error", () => socket.destroy());
     if (client && !client.destroyed) { socket.destroy(); return; }
     client = socket;
     ready = false;
     socket.on("close", () => { if (client === socket) { client = undefined; ready = false; } });
     void attach(socket).catch(() => socket.destroy());
-  });
+  };
+  const server = isWindows
+    ? await (await import("./windowsPipe.js")).createPipeServer(filename, accept)
+    : createServer(accept);
   server.listen(filename);
   await once(server, "listening");
-  await chmod(filename, 0o600);
+  if (!isWindows) await chmod(filename, 0o600);
   void codex.start().catch(() => console.warn("[runtime] Codex startup failed; will retry on connection"));
   return () => { unsubscribe(); client?.destroy(); server.close(); };
 }

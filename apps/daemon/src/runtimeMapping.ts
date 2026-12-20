@@ -66,7 +66,7 @@ const imagePrefixes = ["png", "jpeg", "webp", "gif"].map((type) => `data:image/$
 // Avoid keeping a second multi-MiB copy in snapshots and WebSocket messages.
 export function inlineImageResult(value: Record<string, unknown>): string | undefined {
   const path = str(value.savedPath ?? value.path);
-  if (path?.startsWith("/") && !path.startsWith("//") && !path.includes("\0")) return undefined;
+  if (path && (path.startsWith("/") && !path.startsWith("//") || /^[A-Za-z]:[\\/]/.test(path)) && !path.includes("\0")) return undefined;
   const result = str(value.result);
   return result && result.length < 16 * 1024 * 1024 ? result : undefined;
 }

@@ -1,0 +1,42 @@
+name: Platform tests
+on:
+  pull_request:
+  push:
+    branches: [main, 'review/**']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: 'test checkout'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: 'test checkout'
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - name: Install the tested Codex CLI on the disposable runner
+        run: npm install --global @openai/codex@0.177.4
+      - run: npm run codex:schema
+      - name: Check Windows process isolation across two installations
+        timeout-minutes: 3
+        if: runner.os == 'Windows'
+        run: node scripts/windows-service-smoke.mjs
+      - name: Check the real CLI with an isolated local model
+        run: npm run codex:smoke

@@ -19,13 +19,23 @@ command -v node
 command -v codex
 ```
 
+Windows 使用 PowerShell 的 `Get-Location`、`whoami`、`Get-Command node,npm.cmd,codex.cmd,codex.exe -ErrorAction SilentlyContinue` 检查本机安装。按实际找到的可执行文件检查版本，运行 npm 命令时可用 `npm.cmd`。Windows 原生部署跳过 Linux 的 systemd、`/proc`、ss、chmod 和第 8 节的空闲部署命令，按第 6b 节执行。
+
 项目要求 Node.js 22.13+。如果 `node` 或 `codex` 不存在，先停止并告诉用户需要安装对应工具；不要自动下载未知来源的二进制文件。若 Node/Codex 由 Volta、nvm 或其他版本管理器提供，记下后台服务需要使用的绝对路径。需要预览 Word 或 PowerPoint 时，检查 daemon 用户是否能运行本机 LibreOffice Writer 或 Impress；不需要对应预览时可不安装。
 
 确认 Codex CLI 已由当前用户完成登录。只检查命令的退出状态或版本信息，不读取、复制或打印 `~/.codex`、API key、Token 等认证文件。如果 Codex 未登录，要求用户先在本机完成官方登录流程。
 
 ## 2. 检查已有部署
 
-先检查是否已有服务、监听端口和当前任务：
+Windows 可先通过以下命令检查计划任务、监听端口和当前任务。若使用了其他端口请替换 8787。
+
+```powershell
+Get-ScheduledTask -TaskName "CodexConsole*" -ErrorAction SilentlyContinue
+Get-NetTCPConnection -LocalPort 8787 -State Listen -ErrorAction SilentlyContinue
+Invoke-RestMethod http://127.0.0.1:8787/api/healthz -TimeoutSec 3
+```
+
+Linux 先检查已有服务、监听端口和当前任务。
 
 ```bash
 systemctl --user status codex-console.service codex-console-runtime.service --no-pager
@@ -81,8 +91,8 @@ CODEX_CONSOLE_DATA_DIR="$HOME/.local/state/codex-console" \
 - `CODEX_COMMAND`：Codex 不在 `PATH` 时填写绝对可执行文件路径。
 - `CODEX_OFFICIAL_PROXY_URL`：官方账号 Profile 使用的 HTTP 代理地址，例如本机 Clash HTTP 监听地址。此变量只传给官方 Codex app-server，API Profile 沿用现有网络设置。
 - `CODEX_OFFICIAL_HOME`：可选，官方账号专用的 Codex 数据目录。默认位于 `CODEX_CONSOLE_DATA_DIR/profiles/official/codex-home`，目录在仓库之外。
-- `CODEX_CONSOLE_SHELL`：命令窗口使用的 Shell，默认取 `$SHELL`，否则为 `/bin/bash`。该窗口可绕过 Codex 审批执行 daemon 用户有权执行的任意命令，应只在受信网络中启用服务。
-- `CODEX_CONSOLE_LIBREOFFICE`：可选，Word 和 PowerPoint 预览使用的 `libreoffice` 可执行文件；不在服务的 `PATH` 时设置绝对路径。
+- `CODEX_CONSOLE_SHELL`：命令窗口使用的 Shell，Linux/macOS 默认取 `$SHELL` 或 `/bin/bash`，Windows 默认为 `powershell.exe`（也支持 `pwsh.exe`、`cmd.exe` 或 Git Bash）。该窗口可绕过 Codex 审批执行 daemon 用户有权执行的任意命令，应只在受信网络中启用服务。
+- `CODEX_CONSOLE_LIBREOFFICE`：可选，Word 和 PowerPoint 预览使用的可执行文件（Linux/macOS 默认 `libreoffice`，Windows 默认 `soffice`）；不在服务的 `PATH` 时设置绝对路径。
 - `CODEX_CONSOLE_ORIGIN`：使用固定域名或反向代理时填写完整 Origin，例如 `https://codex.example.com`。
 
 快速前台验证可以这样运行：
@@ -144,6 +154,41 @@ loginctl enable-linger "$USER"
 ```
 
 如果服务无法启动，先查看 `systemctl --user status` 和日志，重点检查 Node 路径、工作目录、端口和 `CODEX_COMMAND`，不要删除状态目录。
+
+## 6b. Windows 本机后台运行与登录自启
+
+Windows 10/11 支持原生运行（无需 WSL），Web 与运行服务之间通过基于 `CODEX_CONSOLE_RUNTIME_DIR` 派生的本机私有命名管道（Named Pipes）通信，并支持直接启动 npm 安装的 `codex.cmd` 或独立 `codex.exe`。
+
+将机器相关配置写在仓库外的 `%USERPROFILE%\.config\codex-console\environment`（与 Linux 相同的 `KEY=VALUE` 格式），然后使用 `deploy/windows/` 下的 PowerShell 脚本管理后台进程：
+
+```powershell
+# 同时启动 runtime 与 Web 后台进程（日志位于 ~/.local/state/codex-console/logs）
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\start-codex-console.ps1
+
+# 仅停止 Web（不中断正在执行的 Codex 任务）
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\stop-codex-console.ps1
+
+# 同时停止 Web 与 runtime
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\stop-codex-console.ps1 -IncludeRuntime
+```
+
+如需登录桌面时自动启动，使用带实例标识的两项用户计划任务。手动后台启动与计划任务二选一。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy\windows\install-tasks.ps1 -StartNow
+```
+
+检查健康接口：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8787/api/healthz
+```
+
+启动和停止都使用相同的环境文件，配置使用绝对路径。脚本只管理本实例启动的进程。实例之间分开设置数据目录和端口。Windows 管道连接需要同一用户的私有密钥，位于 `%USERPROFILE%\.local\state\codex-console\pipe-keys`，运行服务启动时自动更换。不要共享用户配置、数据或密钥目录。
+
+Windows 升级前检查活动任务和审批、队列、命令、上传等计数。确认空闲后才停止运行服务，构建并测试后再按原方式启动。确认健康接口 `runtimeConnected` 为 true 且 `appServer` 为 ready。
+
+外部 Codex CLI 窗口的 Turn 自动发现依赖 Linux `/proc/<pid>/fd`，在 Windows 上自动降级关闭；通过 Codex WebApp 发起和管理的会话、审批、排队、文件预览和直接命令窗口均可正常使用。
 
 ## 7. 输出访问信息
 

@@ -76,7 +76,7 @@ import type {
 } from "./types";
 import { FilePreview, WorkspaceFiles, fileEntryFromPath, type FsEntry } from "./WorkspaceFiles";
 import { FileDropHint, FileUploadProgress, useFileDrop, useFileUploads } from "./fileUpload";
-import { resolveLocalFileHref } from "./fileLinks";
+import { resolveLocalFileHref, serverBasename } from "./fileLinks";
 import { normalizeBareMermaid, normalizeMarkdownMath } from "./markdown";
 import { MermaidBlock, MermaidTheme } from "./MermaidBlock";
 import { createOptimisticUserItem, mergeTimelineItem, textFromRawItem } from "./messageState";
@@ -466,7 +466,7 @@ function ThreadDrawer({
             <MessageSquare size={15} />
             <span className="thread-row-copy">
               <strong>{thread.title || "未命名线程"}</strong>
-              <small><span className={`profile-indicator ${thread.profile === "official" ? "official" : "api"}`}>{thread.profile === "official" ? "官方" : "API"}</span>{thread.cwd?.split("/").pop() ?? "本机工作区"}</small>
+              <small><span className={`profile-indicator ${thread.profile === "official" ? "official" : "api"}`}>{thread.profile === "official" ? "官方" : "API"}</span>{thread.cwd ? serverBasename(thread.cwd) : "本机工作区"}</small>
             </span>
             <StatusPill status={thread.status} />
           </button>

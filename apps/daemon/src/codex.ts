@@ -10,6 +10,7 @@ import { goalFromRaw, goalUpdateSchema, type GoalUpdate } from "./goal.js";
 import { hiddenAgentMessageNotice, inlineImageResult, itemStartedAtFromRaw, mapTokenUsage, runtimeSettingsFromRaw, structuredItem, timestampToIso } from "./runtimeMapping.js";
 import { executionParams, permissionUpdateSchema } from "./executionSettings.js";
 import { permissionsFromRuntime, type PermissionUpdate } from "./permissions.js";
+import { isWindows, resolveCommandForSpawn, terminateProcessTree } from "./platform.js";
 import type { ExecutionSettings, RuntimeSettings } from "./types.js";
 import { threadForkSchema, type ThreadForkInput } from "./threadFork.js";
 
@@ -364,7 +365,17 @@ export class CodexProcess {
     await this.options.prepare?.();
     if (this.stopping) throw new Error("Codex app-server stopped");
     return new Promise((resolve, reject) => {
-      const child = spawn(config.codexCommand, ["app-server", "--listen", "stdio://", ...this.options.args ?? []], { cwd: config.codexCwd, env: this.options.environment ?? process.env });
+      const env = this.options.environment ?? process.env;
+      const spec = resolveCommandForSpawn(
+        config.codexCommand,
+        ["app-server", "--listen", "stdio://", ...this.options.args ?? []],
+        env,
+      );
+      const child = spawn(spec.command, spec.args, {
+        cwd: config.codexCwd,
+        env,
+        windowsHide: true,
+      });
       this.child = child;
       const reader = new CodexJsonlReader(
         (line) => this.handleLine(line),
@@ -417,7 +428,8 @@ export class CodexProcess {
           this.loadedThreads.clear();
           if (this.child === child) {
             this.child = null;
-            child.kill("SIGTERM");
+            if (isWindows) terminateProcessTree(child, "SIGKILL");
+            else child.kill("SIGTERM");
           }
           reject(error);
         });
@@ -439,8 +451,17 @@ export class CodexProcess {
     this.settings.clear();
     this._version = "unknown";
     this.rejectAll(new Error("Codex app-server stopped"));
-    child.kill("SIGTERM");
-    await new Promise<void>((resolve) => { const timer = setTimeout(() => { child.kill("SIGKILL"); resolve(); }, 1500); child.once("exit", () => { clearTimeout(timer); resolve(); }); });
+    if (isWindows) {
+      child.stdin.end();
+      await new Promise<void>((resolve) => {
+        const forceTimer = setTimeout(() => terminateProcessTree(child, "SIGKILL"), 400);
+        const doneTimer = setTimeout(() => { clearTimeout(forceTimer); resolve(); }, 1500);
+        child.once("exit", () => { clearTimeout(forceTimer); clearTimeout(doneTimer); resolve(); });
+      });
+    } else {
+      child.kill("SIGTERM");
+      await new Promise<void>((resolve) => { const timer = setTimeout(() => { child.kill("SIGKILL"); resolve(); }, 1500); child.once("exit", () => { clearTimeout(timer); resolve(); }); });
+    }
   }
 
   async request(method: string, params?: unknown, timeoutMs = 60000): Promise<unknown> {

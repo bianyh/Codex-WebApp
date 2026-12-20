@@ -2,7 +2,8 @@ import path from "node:path";
 import { realpath, stat } from "node:fs/promises";
 
 export async function resolveServerPath(value: string, baseDirectory: string): Promise<string> {
-  const candidate = path.isAbsolute(value) ? value : path.resolve(baseDirectory, value);
+  const normalized = process.platform === "win32" && /^[A-Za-z]:$/.test(value.trim()) ? `${value.trim()}\\` : value;
+  const candidate = path.isAbsolute(normalized) ? normalized : path.resolve(baseDirectory, normalized);
   return realpath(candidate);
 }
 

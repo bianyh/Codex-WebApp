@@ -4,6 +4,7 @@ import { access, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { childSystemEnv, isWindows, resolveCommandForSpawn, terminateProcessTree } from "./platform.js";
 import { resolveServerPath } from "./serverDirectory.js";
 
 const maxInputBytes = 25 * 1024 * 1024;
@@ -43,15 +44,23 @@ export class OfficePreviewError extends Error {
 
 function convertOffice(command: string, args: string[], directory: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd: directory, detached: process.platform !== "win32", stdio: "ignore",
-      env: { PATH: process.env.PATH, LANG: process.env.LANG ?? "C.UTF-8", HOME: directory, TMPDIR: directory },
+    const env = childSystemEnv(process.env, {
+      PATH: process.env.PATH,
+      LANG: process.env.LANG ?? "C.UTF-8",
+      HOME: directory,
+      TMPDIR: directory,
+      ...(isWindows ? { USERPROFILE: directory, TEMP: directory, TMP: directory } : {}),
+    });
+    const spec = resolveCommandForSpawn(command, args, env);
+    const child = spawn(spec.command, spec.args, {
+      cwd: directory,
+      detached: !isWindows,
+      windowsHide: true,
+      stdio: "ignore",
+      env,
     });
     const timer = setTimeout(() => {
-      try {
-        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGKILL");
-        else child.kill("SIGKILL");
-      } catch {}
+      terminateProcessTree(child, "SIGKILL");
       reject(new Error("Office conversion timed out"));
     }, 25_000);
     child.once("error", (error) => { clearTimeout(timer); reject(error); });

@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { defaultLibreOfficeCommand, defaultShellCommand } from "./platform.js";
 
 export const config = {
   host: process.env.CODEX_CONSOLE_HOST ?? "127.0.0.1",
@@ -9,8 +10,8 @@ export const config = {
   codexCommand: process.env.CODEX_COMMAND ?? "codex",
   officialCodexHome: process.env.CODEX_OFFICIAL_HOME ?? path.join(process.env.CODEX_CONSOLE_DATA_DIR ?? path.join(os.homedir(), ".local", "state", "codex-console"), "profiles", "official", "codex-home"),
   officialProxyUrl: process.env.CODEX_OFFICIAL_PROXY_URL ?? "",
-  shellCommand: process.env.CODEX_CONSOLE_SHELL ?? process.env.SHELL ?? "/bin/bash",
-  libreOfficeCommand: process.env.CODEX_CONSOLE_LIBREOFFICE ?? "libreoffice",
+  shellCommand: defaultShellCommand(),
+  libreOfficeCommand: defaultLibreOfficeCommand(),
   ffmpegCommand: process.env.CODEX_CONSOLE_FFMPEG ?? "ffmpeg",
   codexCwd: process.env.CODEX_CWD ?? process.cwd(),
   sessionDays: Number(process.env.CODEX_CONSOLE_SESSION_DAYS ?? 7),

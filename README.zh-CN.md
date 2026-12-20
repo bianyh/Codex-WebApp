@@ -47,7 +47,7 @@
           | HTTP + WebSocket
           v
 codex-console Web
-          | 本机私有 Unix 套接字
+          | 本机私有 Unix 套接字（Linux/macOS）或命名管道（Windows）
           v
 codex-console-runtime
           |
@@ -93,7 +93,8 @@ codex-console-runtime
 docs/TECHNICAL_DESIGN.md。然后检查本机 Node.js 和 Codex CLI，确认
 Codex 已登录，安装依赖、构建项目、运行测试，请我设置登录密码，并
 根据我选择的工作区配置 daemon。在 Linux 上，只有检查现有服务和活动
-Codex Turn 后，才安装用户级 systemd 服务。
+Codex Turn 后，才安装用户级 systemd 服务。Windows 请先检查现有进程和活动任务，
+再使用 deploy/windows/ 下的 PowerShell 脚本。
 
 不要输出或提交密码、Token、Cookie、API key、私钥、上传文件或机器
 相关的敏感信息。没有先询问我，不要重启服务或中断重要的活动 Turn。
@@ -104,7 +105,7 @@ Codex Turn 后，才安装用户级 systemd 服务。
 
 ## 面向人类的文档
 
-手动安装、环境变量、systemd 部署、安全建议、升级和故障排查请阅读 [README4HUMAN.md](README4HUMAN.md)。
+手动安装、环境变量、Linux systemd 和 Windows 后台部署、安全建议、升级和故障排查请阅读 [README4HUMAN.md](README4HUMAN.md)。
 
 架构和协议设计见 [docs/TECHNICAL_DESIGN.md](docs/TECHNICAL_DESIGN.md)。
 

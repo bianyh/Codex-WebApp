@@ -18,7 +18,7 @@ const formats: Record<string, { mime: string; demuxer: string }> = {
 };
 
 export function videoFormat(filename: string) {
-  return formats[/\.[^./]+$/.exec(filename)?.[0]?.toLowerCase() ?? ""];
+  return formats[/\.[^./\\]+$/.exec(filename)?.[0]?.toLowerCase() ?? ""];
 }
 
 export function fileByteRange(value: string, size: number): { start: number; end: number } | null {

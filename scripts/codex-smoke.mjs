@@ -1,21 +1,38 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import argon2 from "argon2";
 import { WebSocket } from "ws";
+import { isWindows, resolveCommandForSpawn, terminateProcessTree } from "../apps/daemon/src/platform.ts";
+
+// On Windows the npm launcher and its native child can hold the temporary
+// working directory independently. End the entire test tree before cleanup.
+async function stopTestProcess(proc) {
+  if (!proc || !proc.pid || proc.exitCode !== null || proc.signalCode !== null) return;
+  const exited = new Promise(resolve => proc.once("exit", resolve));
+  if (isWindows) terminateProcessTree(proc, "SIGKILL");
+  else proc.kill("SIGTERM");
+  await exited;
+}
 
 // Keep the local mock independent of a running dual-profile daemon.
 delete process.env.CODEX_OFFICIAL_PROXY_URL;
 delete process.env.CODEX_OFFICIAL_HOME;
 delete process.env.CODEX_SQLITE_HOME;
-const root = await mkdtemp(path.join(tmpdir(), "codex-console-smoke-"));
+const root = await realpath(await mkdtemp(path.join(tmpdir(), "codex-console-smoke-")));
 const home = path.join(root, "codex");
 await mkdir(home);
+// Other threads can make background requests (for example after a goal
+// update). Gate only the turn under test and track its actual response ID.
+const survivorText = "Continue across Web crash " + randomUUID();
+const releaseReply = Promise.withResolvers();
+let survivorRequests = 0;
+let survivorReply;
 let requests = 0;
 let nextProviderDelay = 0;
 let lastProviderBody = "";
@@ -24,8 +41,14 @@ const provider = createServer(async (request, response) => {
     response.writeHead(404).end();
     return;
   }
-  lastProviderBody = "";
-  for await (const chunk of request) lastProviderBody += chunk;
+  let body = "";
+  for await (const chunk of request) body += chunk;
+  lastProviderBody = body;
+  const survivor = body.includes(survivorText);
+  if (survivor) {
+    survivorRequests++;
+    await releaseReply.promise;
+  }
   const providerDelay = nextProviderDelay; nextProviderDelay = 0;
   if (providerDelay) await new Promise((resolve) => setTimeout(resolve, providerDelay));
   requests += 1;
@@ -41,11 +64,19 @@ const provider = createServer(async (request, response) => {
   event("response.output_item.done", { output_index: 0, item: message });
   event("response.completed", { response: { id, status: "completed", output: [message], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } });
   response.end();
+  if (survivor) survivorReply = message.content[0].text;
 });
 await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
 const providerPort = provider.address().port;
 await writeFile(path.join(home, "config.toml"), `model = "smoke-model"\nmodel_provider = "smoke"\n[model_providers.smoke]\nname = "Isolated smoke provider"\nbase_url = "http://127.0.0.1:${providerPort}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n`, { mode: 0o600 });
-const child = spawn(process.env.CODEX_COMMAND ?? "codex", ["app-server", "--listen", "stdio://"], { cwd: root, env: { ...process.env, CODEX_HOME: home }, stdio: ["pipe", "pipe", "pipe"] });
+const smokeEnv = { ...process.env, CODEX_HOME: home };
+const codexSpec = resolveCommandForSpawn(process.env.CODEX_COMMAND ?? "codex", ["app-server", "--listen", "stdio://"], smokeEnv);
+const child = spawn(codexSpec.command, codexSpec.args, {
+  cwd: root,
+  env: smokeEnv,
+  stdio: ["pipe", "pipe", "pipe"],
+  windowsHide: true,
+});
 const pending = new Map();
 const notifications = [];
 let sequence = 0;
@@ -133,9 +164,7 @@ try {
   console.log("Legacy resume history:", resumed.thread.historyMode, resumed.thread.turns.length);
   const legacyTurnId = resumed.thread.turns.at(-1)?.id;
   assert.equal(legacyTurnId, turnId);
-  const stopped = new Promise((resolve) => child.once("exit", resolve));
-  child.kill("SIGTERM");
-  await stopped;
+  await stopTestProcess(child);
   process.env.CODEX_HOME = home;
   process.env.CODEX_CWD = root;
   const { CodexProcess } = await import("../apps/daemon/src/codex.ts");
@@ -244,7 +273,7 @@ requires_openai_auth = false
   await new Promise((resolve) => portProbe.close(resolve));
   const repo = path.resolve(import.meta.dirname, "..");
   const env = {
-    ...process.env, CODEX_CONSOLE_HOST: "127.0.0.1", CODEX_CONSOLE_PORT: String(port),
+    ...process.env, ...(isWindows ? { USERPROFILE: root } : {}), CODEX_CONSOLE_HOST: "127.0.0.1", CODEX_CONSOLE_PORT: String(port),
     CODEX_CONSOLE_DATA_DIR: dataDir, CODEX_CONSOLE_RUNTIME_DIR: path.join(root, "ipc"), LOG_LEVEL: "silent",
   };
   const startService = name => spawn(process.execPath, ["--import", "tsx", "apps/daemon/src/" + name + ".ts"], {
@@ -285,7 +314,7 @@ requires_openai_auth = false
   controlSocket.on("message", (raw) => controlEvents.push(JSON.parse(String(raw))));
   await new Promise((resolve, reject) => { controlSocket.once("open", resolve); controlSocket.once("error", reject); });
   controlSocket.send(JSON.stringify({ type: "subscribe_thread", threadId: controlId }));
-  const until = async (predicate, label) => { for (let attempt = 0; attempt < 400; attempt += 1) { const result = predicate(); if (result) return result; await new Promise((resolve) => setTimeout(resolve, 50)); } throw new Error(`Timeout: ${label}`); };
+  const until = async (predicate, label) => { for (let attempt = 0; attempt < 400; attempt += 1) { const result = await predicate(); if (result) return result; await new Promise((resolve) => setTimeout(resolve, 50)); } throw new Error(`Timeout: ${label}`); };
   await until(() => controlEvents.some((event) => event.type === "thread_snapshot"), "subscription");
   const permissionsUrl = `/api/threads/${controlId}/permissions`;
   const changePermissions = (body, headers) => fetch(base + permissionsUrl, {
@@ -440,42 +469,34 @@ requires_openai_auth = false
   const survivor = await http("/api/threads", "POST", { cwd: root, model: "smoke-model", approvalPolicy: "never", sandbox: "read-only" });
   const live = new WebSocket(`${base.replace("http", "ws")}/ws`, { headers: { cookie, origin: base } });
   await new Promise((resolve, reject) => { live.once("message", resolve); live.once("error", reject); });
-  const before = requests;
-  nextProviderDelay = 1500;
-  live.send(JSON.stringify({ type: "start_turn", threadId: survivor.thread.id, text: "Continue across Web crash" }));
-  await until(() => lastProviderBody.includes("Continue across Web crash"), "request sent to local provider");
+  live.send(JSON.stringify({ type: "start_turn", threadId: survivor.thread.id, text: survivorText }));
+  await until(() => survivorRequests > 0, "request sent to local provider");
   const webExited = new Promise(resolve => daemon.once("exit", resolve));
   daemon.kill("SIGKILL");
   await webExited;
-  await until(() => requests > before, "local response delivered during Web outage");
+  releaseReply.resolve();
+  await until(() => survivorReply, "local response delivered during Web outage");
   await new Promise(resolve => setTimeout(resolve, 500));
   await startWeb();
-  const restored = await http("/api/threads/" + survivor.thread.id);
-  assert.ok(restored.items.some(item => item.kind === "agent" && item.text === "Smoke reply " + (before + 1)));
-  assert.equal(requests, before + 1);
+  const replies = await until(async () => {
+    const restored = await http("/api/threads/" + survivor.thread.id);
+    const answers = restored.items.filter(item => item.kind === "agent" && item.text === survivorReply);
+    return answers.length && answers;
+  }, "restored answer");
+  assert.equal(replies.length, 1);
+  assert.equal(survivorRequests, 1);
   console.log("Real Codex completed its turn while Web was down and restored the answer exactly once");
 } catch (error) {
   console.error(error.stack);
   if (stderr) console.error(stderr.slice(-2000));
   process.exitCode = 1;
 } finally {
+  releaseReply.resolve();
   for (const waiter of pending.values()) clearTimeout(waiter.timer);
   if (adapter) await adapter.stop();
-  if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
-    const exited = new Promise((resolve) => daemon.once("exit", resolve));
-    daemon.kill("SIGTERM");
-    await exited;
-  }
-  if (runtime && runtime.exitCode === null && runtime.signalCode === null) {
-    const exited = new Promise(resolve => runtime.once("exit", resolve));
-    runtime.kill("SIGTERM");
-    await exited;
-  }
-  if (child.exitCode === null && child.signalCode === null) {
-    const exited = new Promise((resolve) => child.once("exit", resolve));
-    child.kill("SIGTERM");
-    await exited;
-  }
+  await stopTestProcess(daemon);
+  await stopTestProcess(runtime);
+  await stopTestProcess(child);
   await new Promise((resolve) => provider.close(resolve));
-  await rm(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true, maxRetries: isWindows ? 10 : 0, retryDelay: 150 });
 }

@@ -9,6 +9,7 @@ import type { CodexProfile, DeviceLogin, ProfileStatus, ThreadSnapshot, ThreadSu
 import type { ThreadForkInput } from "./threadFork.js";
 import { withConversationTranscript, type ContinuationInput } from "./profileContinuation.js";
 import { permissionsFromRuntime } from "./permissions.js";
+import { isWindows, sameHostPath } from "./platform.js";
 import { resolveServerDirectory } from "./serverDirectory.js";
 
 const cursorSchema = z.object({ api: z.string().nullable(), official: z.string().nullable() });
@@ -45,7 +46,8 @@ export async function prepareOfficialHome(home: string, apiHome: string, proxy: 
   await mkdir(home, { recursive: true, mode: 0o700 });
   const canonical = await realpath(home);
   const info = await stat(canonical);
-  if (canonical === await realpath(apiHome).catch(() => path.resolve(apiHome)) || !info.isDirectory() || (info.mode & 0o077)) {
+  const resolvedApiHome = await realpath(apiHome).catch(() => path.resolve(apiHome));
+  if (sameHostPath(canonical, resolvedApiHome) || !info.isDirectory() || (!isWindows && (info.mode & 0o077))) {
     throw new Error("官方 Codex 需要独立的私有目录（权限 0700）");
   }
 }

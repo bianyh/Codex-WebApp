@@ -27,7 +27,7 @@ export async function prepareRelease(buildDir, release, repo) {
   await cp(buildDir, release, { recursive: true, errorOnExist: true, force: false });
   await chmod(release, 0o700);
   await cp(path.join(repo, "package.json"), path.join(release, "package.json"));
-  await symlink(await realpath(path.join(repo, "node_modules")), path.join(release, "node_modules"));
+  await symlink(await realpath(path.join(repo, "node_modules")), path.join(release, "node_modules"), process.platform === "win32" ? "junction" : undefined);
 }
 
 async function run(command, args) {
@@ -64,6 +64,7 @@ export async function validateCodexCommand(command, expectedVersion) {
 }
 
 async function deploy() {
+  if (process.platform !== "linux") throw new Error("This deployment requires Linux systemd. On Windows use deploy/windows/.");
   const repo = await realpath(process.cwd());
   if (!process.env.CODEX_CONSOLE_BUILD_DIR) throw new Error("Set CODEX_CONSOLE_BUILD_DIR to a validated staged build outside the checkout");
   const buildDir = await realpath(process.env.CODEX_CONSOLE_BUILD_DIR);

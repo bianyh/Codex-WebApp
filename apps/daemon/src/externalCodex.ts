@@ -19,6 +19,7 @@ type ExternalCodexControllerOptions = {
   procRoot?: string;
   cacheMs?: number;
   discoverPids?: () => Promise<number[]>;
+  readLink?: (linkPath: string) => Promise<string>;
   signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
   isIgnoredPid?: (pid: number) => boolean;
 };
@@ -49,6 +50,7 @@ export class ExternalCodexController {
   private readonly procRoot: string;
   private readonly cacheMs: number;
   private readonly discoverPidsOverride?: () => Promise<number[]>;
+  private readonly readLinkFn: (linkPath: string) => Promise<string>;
   private readonly signalProcess: (pid: number, signal: NodeJS.Signals) => void;
   private readonly isIgnoredPid: (pid: number) => boolean;
 
@@ -56,6 +58,7 @@ export class ExternalCodexController {
     this.procRoot = options.procRoot ?? "/proc";
     this.cacheMs = options.cacheMs ?? 1_800;
     this.discoverPidsOverride = options.discoverPids;
+    this.readLinkFn = options.readLink ?? ((linkPath) => readlink(linkPath));
     this.signalProcess =
       options.signalProcess ?? ((pid, signal) => process.kill(pid, signal));
     this.isIgnoredPid = options.isIgnoredPid ?? (() => false);
@@ -104,6 +107,7 @@ export class ExternalCodexController {
 
   private async discoverPids(): Promise<number[]> {
     if (this.discoverPidsOverride) return this.discoverPidsOverride();
+    if (process.platform === "win32" && this.procRoot === "/proc") return [];
     if (this.procRoot === "/proc") {
       try {
         const result = await execFileAsync("pidof", ["codex"], {
@@ -177,7 +181,7 @@ export class ExternalCodexController {
     const entries = await Promise.all(
       descriptors.map(async (descriptor) => {
         try {
-          const target = await readlink(
+          const target = await this.readLinkFn(
             this.processPath(pid, "fd", descriptor),
           );
           if (!path.isAbsolute(target) || !isRolloutPath(target)) return null;

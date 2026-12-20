@@ -122,7 +122,7 @@ describe("CodexProfiles", () => {
   it("prevents API settings or inherited bypass rules from overriding the proxy", () => {
     const base = { OPENAI_API_KEY: "test", OPENAI_BASE_URL: "http://api.local", CODEX_SQLITE_HOME: "/tmp/api", NO_PROXY: "*" };
     const env = officialCodexEnvironment(base, "/tmp/official", "http://127.0.0.1:7890");
-    expect(env.CODEX_HOME).toBe("/tmp/official");
+    expect(env.CODEX_HOME).toBe(path.resolve("/tmp/official"));
     expect(env.OPENAI_API_KEY).toBeUndefined();
     expect(env.OPENAI_BASE_URL).toBeUndefined();
     expect(env.CODEX_SQLITE_HOME).toBeUndefined();
@@ -138,7 +138,7 @@ describe("CodexProfiles", () => {
       const api = path.join(dir, "api");
       await mkdir(api, { mode: 0o700 });
       await expect(prepareOfficialHome(home, api, "")).rejects.toThrow("代理");
-      await symlink(api, home);
+      await symlink(api, home, process.platform === "win32" ? "junction" : undefined);
       await expect(prepareOfficialHome(home, api, "http://localhost:8080")).rejects.toThrow("独立");
     } finally { await rm(dir, { recursive: true, force: true }); }
   });

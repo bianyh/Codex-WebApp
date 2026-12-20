@@ -3,16 +3,17 @@ import { once } from "node:events";
 import { createServer } from "node:net";
 import { lstat, realpath, unlink } from "node:fs/promises";
 import { CodexProfiles } from "./codexProfiles.js";
+import { isWindows } from "./platform.js";
 import { serveProfile } from "./runtimeHost.js";
 import { runtimeDir, socketPath } from "./runtimeLink.js";
 
-process.umask(0o077);
+if (!isWindows) process.umask(0o077);
 const profiles = new CodexProfiles();
 const names = profiles.configured ? ["api", "official"] as const : ["api"] as const;
 await socketPath("api", true);
 
-// Linux abstract sockets are released by the kernel even on SIGKILL. This
-// lock carries no traffic. Only its owner may remove stale filesystem sockets.
+// Linux abstract sockets and Windows named pipes are released by the kernel
+// even on SIGKILL / forced termination. This lock carries no traffic.
 const lock = createServer(socket => socket.destroy());
 if (process.platform === "linux") {
   const key = createHash("sha256").update(await realpath(runtimeDir)).digest("hex");
@@ -27,11 +28,19 @@ if (process.platform === "linux") {
     const entry = await lstat(file).catch(() => undefined);
     if (entry?.isSocket() && entry.uid === process.getuid?.()) await unlink(file);
   }
+} else if (isWindows) {
+  const { runtimePipeName } = await import("./windowsPipe.js");
+  lock.listen(await runtimePipeName(runtimeDir, "lock"));
+  try { await once(lock, "listening"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") process.exit(0);
+    throw error;
+  }
 }
 
 const close: Array<() => void> = [];
 for (const name of names) close.push(await serveProfile(name, profiles[name]));
-console.log("Codex runtime listening on private local sockets");
+console.log(isWindows ? "Codex runtime listening on private local named pipes" : "Codex runtime listening on private local sockets");
 let stopping = false;
 async function stop() {
   if (stopping) return;

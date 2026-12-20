@@ -454,7 +454,14 @@ describe("cross-window thread activity", () => {
       path.join(ownerRoot, "task", String(ownerPid), "children"),
       String(inhibitorPid),
     );
-    await symlink(rolloutPath, path.join(ownerRoot, "fd", "9"));
+    let fallbackLink: string | undefined;
+    try {
+      await symlink(rolloutPath, path.join(ownerRoot, "fd", "9"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+      fallbackLink = path.join(ownerRoot, "fd", "9");
+      await writeFile(fallbackLink, rolloutPath);
+    }
     await mkdir(path.join(inhibitorRoot, "task", String(inhibitorPid)), {
       recursive: true,
     });
@@ -477,6 +484,7 @@ describe("cross-window thread activity", () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
         return [ownerPid];
       },
+      ...(fallbackLink ? { readLink: async (linkPath) => (linkPath === fallbackLink ? rolloutPath : "") } : {}),
       signalProcess: (pid, signal) => signals.push([pid, signal]),
     });
 
