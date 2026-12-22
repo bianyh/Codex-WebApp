@@ -240,6 +240,7 @@ export class CodexProcess {
   private _capabilities: AdapterCapabilities = { codexVersion: "unknown", methods: [], supportsSteer: true, supportsApprovals: true, supportsDiff: true, supportsPlan: true };
 
   constructor(private readonly options: {
+    cwd?: string;
     remote?: CodexProfile;
     restored?: (state: RuntimeState) => void;
     environment?: NodeJS.ProcessEnv;
@@ -374,7 +375,7 @@ export class CodexProcess {
         env,
       );
       const child = spawn(spec.command, spec.args, {
-        cwd: config.codexCwd,
+        cwd: this.options.cwd ?? config.codexCwd,
         env,
         windowsHide: true,
       });

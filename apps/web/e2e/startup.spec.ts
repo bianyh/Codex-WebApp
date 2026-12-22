@@ -90,3 +90,35 @@ test("background index updates and manual refresh preserve the current conversat
   await expect(page.locator(".composer textarea")).toHaveValue("Keep this draft");
   expect(errors).toEqual([]);
 });
+
+for (const mobile of [false, true]) test("advanced content search and assistant " + (mobile ? "mobile" : "desktop"), async ({ page }) => {
+  if (mobile) await page.setViewportSize({ width: 375, height: 780 });
+  const { errors } = await setup(page);
+  const calls: Record<string, unknown>[] = [];
+  await page.route(origin + "/api/search/**", async route => {
+    const request = route.request();
+    calls.push(request.postDataJSON());
+    const data = request.url().endsWith("assistant") ? { term: "PDF", reply: "按 PDF 检索", folder: "demo" } :
+      { hits: [{ id: "saved", title: "Found", snippet: "PDF 阅读器", cwd: "/tmp/demo", profile: "api" }], nextCursor: null };
+    await route.fulfill({ json: { ok: true, data } });
+  });
+  if (mobile) await page.getByRole("button", { name: "打开线程列表" }).click();
+  await page.getByRole("button", { name: "高级搜索" }).click();
+  const dialog = page.getByRole("dialog", { name: "高级搜索" });
+  await dialog.getByLabel("文件夹筛选").fill("demo");
+  await dialog.getByLabel("关键词").fill("阅读器");
+  await dialog.getByRole("button", { name: "搜索", exact: true }).click();
+  await expect(dialog.locator(".search-hit")).toContainText("PDF 阅读器");
+  await expect(dialog.locator(".search-hit mark")).toHaveText("阅读器");
+  expect(calls[0]).toMatchObject({ term: "阅读器", folder: "demo", scope: "content", profile: "api" });
+  await dialog.locator("summary").click();
+  await dialog.getByLabel("搜索提示", { exact: true }).fill("找 PDF");
+  await dialog.getByLabel("发送搜索提示").click();
+  await expect(dialog.getByText("按 PDF 检索")).toBeVisible();
+  expect(calls[1]).toEqual({ profile: "api", messages: ["找 PDF"] });
+  await expect(dialog.getByLabel("关键词")).toHaveValue("PDF");
+  expect(await dialog.locator(".new-thread-body").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await dialog.locator(".search-hit").click();
+  await expect(page.locator(".topbar-title")).toContainText("Thread saved");
+  expect(errors).toEqual([]);
+});

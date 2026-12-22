@@ -53,7 +53,9 @@ const provider = createServer(async (request, response) => {
   if (providerDelay) await new Promise((resolve) => setTimeout(resolve, providerDelay));
   requests += 1;
   const id = `resp_smoke_${requests}`;
-  const message = { id: `msg_${requests}`, type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: `Smoke reply ${requests}`, annotations: [] }] };
+  const message = { id: `msg_${requests}`, type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: body.includes("SEARCH_HINT_TEST")
+    ? JSON.stringify({ term: "Smoke reply", folder: "", reply: "Search assistant test" })
+    : `Smoke reply ${requests}`, annotations: [] }] };
   response.writeHead(200, { "content-type": "text/event-stream" });
   const event = (type, body) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...body })}\n\n`);
   event("response.created", { response: { id, status: "in_progress", output: [] } });
@@ -302,6 +304,11 @@ requires_openai_auth = false
     assert.equal(response.ok, true, `${url}: ${result.error?.message}`);
     return result.data;
   };
+  const suggestion = await http("/api/search/assistant", "POST", { profile: "api", messages: ["SEARCH_HINT_TEST"] });
+  assert.equal(suggestion.term, "Smoke reply");
+  const matches = await http("/api/search/threads", "POST", { term: suggestion.term, folder: "", profile: "api", archived: false, scope: "content" });
+  assert.ok(matches.hits.some(hit => hit.snippet.includes("Smoke reply")));
+  console.log("Ephemeral search assistant and native message search: passed");
   const continueUrl = `${base}/api/threads/${thread.id}/continue`;
   const postContinuation = (body, headers) => fetch(continueUrl, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   assert.equal((await postContinuation({ profile: "official" })).status, 401);

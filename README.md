@@ -70,6 +70,8 @@ official codex app-server -> local projects and tools
 - Inspect, edit, cancel, and reorder pending instructions; choose next-turn reasoning effort, service tier, and native plan/execution mode.
 - Display effective runtime settings and model rerouting, context-window pressure and compaction, account quotas, and read-only MCP/Skills/plugin/hook status.
 - Rename conversations, branch before or after a chosen conversation turn from a message, browse/search paginated recent or archived threads, and restore archives.
+- New threads prefer a signed-in official profile. **Full access, no approval and medium reasoning** are the initial defaults. Review Settings before running commands on sensitive systems.
+- Advanced search filters messages by folder, account, archive status and update date. An optional Codex chat turns hints into local queries.
 - Structured sub-agent, web-search, image, review, compaction and tool timing/exit-code cards.
 - Separate user, execution-progress, and final-answer messages, with collapsible execution details.
 - Markdown/GFM and LaTeX/KaTeX rendering.

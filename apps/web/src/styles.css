@@ -646,3 +646,27 @@ html[data-theme] .app-shell:has(> .wallpaper-layer img) :is(.topbar,.timeline .m
 .skin-info { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .skin-info button { flex-shrink: 0; }
 .skin-info span, .skin-controls small { color: var(--muted); font-size: 12px; }
+
+.access-notice { display: block; margin-top: 10px; line-height: 1.6; color: var(--orange); }
+.thread-settings-grid.default-fields, .new-thread-body .thread-settings-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.advanced-search { width: min(660px, 100%); }
+.advanced-search .new-thread-body { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; }
+.advanced-search fieldset { margin: 0; padding: 0; border: none; min-width: 0; display: grid; gap: 9px; }
+.search-line, .search-options, .search-chat summary { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.advanced-search input, .advanced-search select { min-width: 0; width: 0; flex: 1; font: inherit; padding: 0 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: inherit; height: 36px; }
+.advanced-search input:focus, .advanced-search select:focus { outline: 1px solid var(--blue); }
+.search-chat, .search-hit { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--panel-2); overflow-wrap: anywhere; font-size: 13px; line-height: 1.55; }
+.search-chat summary { cursor: pointer; color: var(--blue); font-weight: 600; }
+.search-chat small, .search-chat .search-line { display: flex; margin-top: 10px; }
+.search-chat p { margin: 10px 0 2px; color: var(--blue); }
+.search-chat select { flex: 0 0 72px; }
+.search-hit { display: grid; gap: 5px; width: 100%; text-align: left; color: inherit; }
+.search-hit:hover { border-color: var(--blue); }
+.advanced-search small { color: var(--soft); font-size: 12px; }
+.search-hit span { white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+@media (max-width: 520px) {
+  .search-options { gap: 4px; }
+  .advanced-search input, .advanced-search select { padding: 0 4px; }
+  .thread-settings-grid.default-fields { grid-template-columns: 1fr; }
+}
+.search-hit mark { color: inherit; background: #f1b62c55; border-radius: 3px; }

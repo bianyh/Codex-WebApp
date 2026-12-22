@@ -1,3 +1,4 @@
+import { AccessNotice, EffortField, preferredAccount, type ThreadDefaults } from "./ThreadDefaults";
 import { useState } from "react";
 import { Code2, Folder, X } from "lucide-react";
 import type { PermissionUpdate } from "../../daemon/src/permissions";
@@ -9,6 +10,7 @@ import type { CodexProfile } from "../../daemon/src/types";
 import { OfficialAccount, type ProfileControls } from "./OfficialAccount";
 
 export function NewThreadDialog({
+  defaults,
   initialPath,
   models,
   defaultModel,
@@ -16,6 +18,7 @@ export function NewThreadDialog({
   onClose,
   onCreate,
 }: {
+  defaults: ThreadDefaults;
   initialPath?: string;
   models: ModelOption[];
   defaultModel?: string;
@@ -23,6 +26,7 @@ export function NewThreadDialog({
   onClose: () => void;
   onCreate: (input: {
     profile: CodexProfile;
+    effort?: string;
     cwd: string;
     model?: string;
     sandbox?: string;
@@ -30,10 +34,13 @@ export function NewThreadDialog({
   }) => Promise<void>;
 }) {
   const [cwd, setCwd] = useState(initialPath ?? "");
-  const [model, setModel] = useState(defaultModel ?? "");
-  const [permissions, setPermissions] = useState<PermissionUpdate>({ sandbox: "workspace-write", approvalPolicy: "on-request" });
-  const [profile, setProfile] = useState<CodexProfile>("api");
-  const officialSignedIn = profiles.status?.official.signedIn === true;
+  const [manualProfile, setProfile] = useState<CodexProfile>();
+  const profile = manualProfile ?? preferredAccount(defaults.account, profiles.status);
+  const [manualModel, setModel] = useState<string>();
+  const model = manualModel ?? (profile === "api" ? defaultModel ?? "" : "");
+  const [permissions, setPermissions] = useState<PermissionUpdate>({ sandbox: defaults.sandbox, approvalPolicy: defaults.approvalPolicy });
+  const [effort, setEffort] = useState(defaults.effort);
+  const officialSignedIn = preferredAccount("auto", profiles.status) === "official";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const create = async () => {
@@ -45,6 +52,7 @@ export function NewThreadDialog({
         cwd,
         model: model || undefined,
         ...permissions,
+        effort: effort || undefined,
         profile,
       });
     } catch (reason) {
@@ -74,7 +82,7 @@ export function NewThreadDialog({
               <select value={profile} disabled={busy} onChange={(event) => {
                 const next = event.target.value as CodexProfile;
                 setProfile(next);
-                setModel(next === "api" ? defaultModel ?? "" : "");
+                setModel(undefined);
                 setError("");
               }}>
                 <option value="api">API 账号</option>
@@ -93,7 +101,7 @@ export function NewThreadDialog({
               <span>模型（可选）</span>
               <select
                 value={model}
-                onChange={(event) => setModel(event.target.value)}
+                onChange={(event) => { setProfile(profile); setModel(event.target.value); }}
               >
                 <option value="">Codex 默认模型</option>
                 {models.filter((entry) => (entry.profile ?? "api") === profile).map((entry) => (
@@ -101,8 +109,10 @@ export function NewThreadDialog({
                 ))}
               </select>
             </label>
+            <EffortField value={effort} change={setEffort} />
             <PermissionFields value={permissions} onChange={setPermissions} />
           </div>
+          <AccessNotice value={permissions} />
           {error && <div className="file-error">{error}</div>}
         </div>
         <footer>

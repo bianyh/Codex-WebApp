@@ -1,3 +1,5 @@
+import { AdvancedSearch } from "./AdvancedSearch";
+import { preferredAccount, defaultsKey, loadDefaults } from "./ThreadDefaults";
 import React, {
   memo,
   useCallback,
@@ -13,6 +15,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import {
+  SlidersHorizontal,
   Activity,
   Archive,
   ArrowDown,
@@ -394,6 +397,7 @@ function ThreadDrawer({
   onSelect,
   onCreate,
   onSettings,
+  onAdvanced,
   onCollapse,
   open,
   onClose,
@@ -410,6 +414,7 @@ function ThreadDrawer({
   onSelect: (id: string) => void;
   onCreate: () => void;
   onSettings: () => void;
+  onAdvanced: () => void;
   onCollapse: () => void;
   open: boolean;
   onClose: () => void;
@@ -447,6 +452,7 @@ function ThreadDrawer({
           onChange={(e) => onQuery(e.target.value)}
           placeholder="搜索线程"
         />
+        <button className="icon-button" onClick={onAdvanced} title="高级搜索" aria-label="高级搜索"><SlidersHorizontal size={16}/></button>
       </div>
       <div className="drawer-section-label">
         <span>{archived ? "归档线程" : "最近线程"}</span>
@@ -1039,6 +1045,7 @@ function App() {
   const wallpaper = useWallpaper(authenticated === true);
   const [threads, setThreads] = useState<Thread[]>([]);
   const paginatedThreadList = useRef(false);
+  const [advanced, setAdvanced] = useState(false);
   const [threadQuery, setThreadQuery] = useState("");
   const [archivedThreads, setArchivedThreads] = useState(false);
   const [threadCursor, setThreadCursor] = useState<string | null>(null);
@@ -1086,6 +1093,7 @@ function App() {
   const profiles = useProfiles(authenticated, api);
   const { refresh: refreshProfiles } = profiles;
   const [officialModels, setOfficialModels] = useState<ModelOption[]>([]);
+  const [threadDefaults, setThreadDefaults] = useState(loadDefaults);
   const [defaultModel, setDefaultModel] = useState(() => localStorage.getItem("codex-console-default-model") ?? "");
   const [threadModels, setThreadModels] = useState<Record<string, string>>(storedThreadModels);
   const [attachments, setAttachments] = useState<UploadAttachment[]>([]);
@@ -1908,6 +1916,7 @@ function App() {
     setBusy(false);
   };
   const createThread = async (options: {
+    effort?: string;
     cwd: string;
     model?: string;
     sandbox?: string;
@@ -1921,6 +1930,7 @@ function App() {
     setArchivedThreads(false);
     setSelectedArchived(false);
     if (!value?.thread?.id || !Array.isArray(value.items)) throw new Error("未收到新线程信息");
+    setExecutionSettings(items => ({ ...items, [value.thread.id]: { effort: options.effort } }));
     setThreadModels((items) => ({ ...items, [value.thread.id]: options.model ?? "" }));
     setRequests(value.pendingRequests ?? []);
     setActiveTurnId(value.thread.activeTurnId ?? null);
@@ -2020,7 +2030,18 @@ function App() {
   return (
     <SidebarLayout leftCollapsed={leftSidebarCollapsed} rightCollapsed={rightSidebarCollapsed}>
       {wallpaper.background}
+      {advanced && <AdvancedSearch api={api} initial={threadQuery} archived={archivedThreads} threads={threads}
+        official={!!profiles.status?.official.proxyConfigured} planner={preferredAccount(threadDefaults.account, profiles.status)}
+        close={() => setAdvanced(false)} open={(hit, archived) => {
+          setAdvanced(false);
+          setDrawerOpen(false);
+          setThreadQuery("");
+          setArchivedThreads(archived);
+          setSelectedArchived(archived);
+          setSelected(hit.id);
+        }}/>}
       <ThreadDrawer
+        onAdvanced={() => setAdvanced(true)}
         threads={threads}
         selected={selected}
         onSelect={(id) => { setSelectedArchived(archivedThreads); setSelected(id); }}
@@ -2424,6 +2445,7 @@ function App() {
       }} />}
       {newThreadOpen && (
         <NewThreadDialog
+          defaults={threadDefaults}
           initialPath={currentThread?.cwd}
           models={[...models, ...officialModels]}
           defaultModel={defaultModel}
@@ -2434,6 +2456,8 @@ function App() {
       )}
       {settingsOpen && (
         <SettingsDialog
+          defaults={threadDefaults}
+          onDefaults={value => { setThreadDefaults(value); localStorage.setItem(defaultsKey, JSON.stringify(value)); }}
           skinControls={wallpaper.controls}
           theme={theme}
           profiles={profiles}

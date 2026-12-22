@@ -304,3 +304,9 @@ curl -sS http://127.0.0.1:8787/api/healthz
 ## License
 
 This repository currently does not include an open-source license. Until the owner adds one, the code remains subject to the default rights under applicable copyright law.
+
+### New conversation preferences and search
+
+Settings → 新会话默认设置 stores preferences per browser. New conversations prefer a configured, signed-in, available official account, falling back to API when unavailable. You can pin either account. The initial defaults are **full access, no approval, medium reasoning**. This allows commands with the service user's filesystem and network privileges without confirmation. Select read-only or workspace-write and on-request before creating threads on sensitive systems. Existing conversations are unchanged.
+
+The filter button beside the sidebar search field opens 高级搜索. Search visible message text through Codex thread/search or search titles via thread/list. Folder substring, account, archive and local update date filters can be combined. Blank keywords search metadata only. Load more for older matches. The optional Codex helper uses a separate ephemeral read-only thread and sends up to five search prompts to the selected provider for keyword and folder suggestions. Results are retrieved locally, not sent to the planner. This uses model quota.

@@ -1,3 +1,5 @@
+import { searchInput } from "./searchTypes.js";
+import { assistantInput, suggestSearch } from "./searchAssistant.js";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
@@ -86,6 +88,7 @@ const activityTracker = new ThreadActivityTracker(
   (rolloutPath) => externalCodex.ownerFor(rolloutPath),
   (id) => codex.forThread(id).activeTurnId(id),
 );
+let planningSearch = false;
 const threadIndex = new ThreadIndexReconciler({
   scan: (archived) => codex.listThreadPage({ archived }, { useStateDbOnly: false }),
   updated: (archived) => broadcast({ type: "thread_index_updated", archived }),
@@ -605,7 +608,7 @@ async function buildServer(): Promise<void> {
       activeThreads: active.size, activeCommands: runningCommands.size, activeUploads, activeVideoConversions: Number(videoPreviews.busy),
       queuedTurns: [...queuedTurns.values()].reduce((total, queue) => total + queue.length, 0),
       pendingRequests: codex.api.pendingCount + codex.official.pendingCount + Number(codex.loginPending),
-      turnOperations: turnOperations.size + activeCompactions.size, loadedThreads: snapshots.size,
+      turnOperations: turnOperations.size + activeCompactions.size + Number(planningSearch), loadedThreads: snapshots.size,
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
     });
   });
@@ -922,6 +925,37 @@ async function buildServer(): Promise<void> {
     if (!controller) return reply.code(404).send(failure(request, "command_not_found", "命令已经结束或不存在"));
     controller.abort();
     return ok(request, null);
+  });
+
+  daemon.post("/api/search/threads", async (request, reply) => {
+    if (!(await requireAuth(request, reply))) return;
+    const parsed = searchInput.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send(failure(request, "invalid_search", "搜索条件无效"));
+    try {
+      const page = await codex.searchThreads(parsed.data);
+      for (const hit of page.hits) {
+        if (parsed.data.archived) archivedIds.add(hit.id); else archivedIds.delete(hit.id);
+      }
+      return ok(request, page);
+    } catch {
+      return reply.code(503).send(failure(request, "search_failed", "搜索失败，请重试或切换到标题搜索"));
+    }
+  });
+  daemon.post("/api/search/assistant", async (request, reply) => {
+    if (!(await requireAuth(request, reply))) return;
+    const parsed = assistantInput.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send(failure(request, "invalid_prompt", "请输入简短搜索提示"));
+    if (planningSearch) return reply.code(409).send(failure(request, "busy", "搜索助手正在处理另一条请求"));
+    planningSearch = true;
+    const abort = new AbortController();
+    reply.raw.once("close", () => abort.abort());
+    try {
+      await codex.requireLogin(parsed.data.profile);
+      const result = await suggestSearch(parsed.data, AbortSignal.any([abort.signal, AbortSignal.timeout(45000)]));
+      return ok(request, result);
+    } catch {
+      return reply.code(503).send(failure(request, "assistant_failed", "Codex 未能生成搜索条件，请检查账号或使用本地搜索"));
+    } finally { planningSearch = false; }
   });
 
   daemon.get<{ Querystring: { cwd?: string; cursor?: string; archived?: string; search?: string; page?: string } }>("/api/threads", async (request, reply) => {

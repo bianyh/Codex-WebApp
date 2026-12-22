@@ -5,12 +5,13 @@ import type { ExecutionSettings, ModelOption, QueueEntry, RuntimeInventory, Snap
 export type Api = <T>(url: string, options?: RequestInit) => Promise<T>;
 
 export function ExecutionControls({ models, model, value, onChange, disabled }: { models: ModelOption[]; model: string; value: ExecutionSettings; onChange: (value: ExecutionSettings) => void; disabled: boolean }) {
-  const selected = models.find((entry) => entry.model === model);
+  const selected = models.find((entry) => model ? entry.model === model : entry.isDefault);
   const efforts = selected?.supportedReasoningEfforts ?? [];
   const tiers = selected?.serviceTiers ?? [];
   return <div className="execution-controls" role="group" aria-label="下一轮执行设置">
     <label>推理强度<select aria-label="推理强度" value={value.effort ?? ""} disabled={disabled} onChange={(event) => onChange({ ...value, effort: event.target.value || undefined })}>
       <option value="">沿用 Codex 设置</option>
+      {value.effort && !selected?.isCustom && !efforts.some(e => e.reasoningEffort === value.effort) && <option value={value.effort}>{value.effort}</option>}
       {(efforts.length ? efforts : selected?.isCustom ? ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map((reasoningEffort) => ({ reasoningEffort, description: "由自定义提供商验证" })) : []).map((entry) => <option value={entry.reasoningEffort} key={entry.reasoningEffort}>{entry.reasoningEffort}</option>)}
     </select></label>
     <label>服务速度<select aria-label="服务速度" value={value.serviceTier ?? ""} disabled={disabled} onChange={(event) => onChange({ ...value, serviceTier: event.target.value || undefined })}>

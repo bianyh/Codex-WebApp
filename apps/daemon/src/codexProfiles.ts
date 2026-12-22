@@ -1,3 +1,5 @@
+import { searchPage } from "./threadSearch.js";
+import type { SearchInput } from "./searchTypes.js";
 import type { RuntimeState } from "./runtimeLink.js";
 import os from "node:os";
 import path from "node:path";
@@ -203,6 +205,11 @@ export class CodexProfiles {
     if (profile === "official" && !(await this.status(profile)).signedIn) {
       throw new Error("请先在设置中登录官方 Codex 账号");
     }
+  }
+
+  async searchThreads(input: SearchInput) {
+    if (input.profile === "official" && !this.configured) throw new Error("官方账号未配置");
+    return searchPage(this[input.profile], input, thread => this.remember(thread, input.profile));
   }
 
   async listThreadPage(input: Parameters<CodexProcess["listThreadPage"]>[0], options: { useStateDbOnly?: boolean } = {}) {

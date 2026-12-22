@@ -1,9 +1,11 @@
+import { DefaultFields, type ThreadDefaults } from "./ThreadDefaults";
 import { useEffect, useState } from "react";
 import { Cpu, Moon, Palette, Plus, Settings, Sun, Trash2, X } from "lucide-react";
 import { OfficialAccount, type ProfileControls } from "./OfficialAccount";
 import type { ModelOption, ThemeMode } from "./types";
 
 export function SettingsDialog({
+  defaults, onDefaults,
   skinControls,
   profiles,
   theme,
@@ -16,6 +18,8 @@ export function SettingsDialog({
   onClose,
 }: {
   profiles: ProfileControls;
+  defaults: ThreadDefaults;
+  onDefaults: (value: ThreadDefaults) => void;
   skinControls: React.ReactNode;
   theme: ThemeMode;
   models: ModelOption[];
@@ -80,6 +84,7 @@ export function SettingsDialog({
         </header>
         <div className="settings-body">
           <OfficialAccount profiles={profiles} />
+          <DefaultFields value={defaults} change={onDefaults} />
           <section className="settings-section">
             <div className="settings-section-title">
               <Palette size={16} />
