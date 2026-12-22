@@ -27,7 +27,14 @@ export async function prepareRelease(buildDir, release, repo) {
   await cp(buildDir, release, { recursive: true, errorOnExist: true, force: false });
   await chmod(release, 0o700);
   await cp(path.join(repo, "package.json"), path.join(release, "package.json"));
-  await symlink(await realpath(path.join(repo, "node_modules")), path.join(release, "node_modules"), process.platform === "win32" ? "junction" : undefined);
+  // The checkout and its dependency tree may be on separate, late-mounted disks.
+  const modules = await realpath(path.join(repo, "node_modules"));
+  const target = path.join(release, "node_modules");
+  if (process.platform === "linux") {
+    await cp(modules, target, { recursive: true, dereference: true, force: false, errorOnExist: true });
+  } else {
+    await symlink(modules, target, process.platform === "win32" ? "junction" : undefined);
+  }
 }
 
 async function run(command, args) {
@@ -129,11 +136,6 @@ async function deploy() {
   await writeFile(path.join(stateDir, "backups", `${suffix}.environment`), environment, { mode: 0o600 });
   await writeFile(path.join(stateDir, "backups", `${suffix}.service`), originalUnit, { mode: 0o600 });
   if (originalRuntime !== null) await writeFile(path.join(stateDir, "backups", `${suffix}.runtime.service`), originalRuntime, { mode: 0o600 });
-  const mounts = [repo, await realpath(path.join(release, "node_modules"))].map((dir) => {
-    if (/[\r\n]/.test(dir)) throw new Error("Invalid service path");
-    return '"' + dir.replaceAll("%", "%%").replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
-  });
-  const withMounts = template => template.replace("[Unit]\n", `[Unit]\nRequiresMountsFor=${mounts.join(" ")}\n`);
   const installFile = async (filename, content) => {
     const temporary = `${filename}.${suffix}.tmp`;
     await writeFile(temporary, content, { mode: 0o600 });
@@ -167,8 +169,8 @@ async function deploy() {
   await run("systemctl", ["--user", "stop", service]);
   try {
     await switchRelease(release);
-    await installFile(unitPath, withMounts(unitTemplate));
-    await installFile(runtimePath, withMounts(runtimeTemplate));
+    await installFile(unitPath, unitTemplate);
+    await installFile(runtimePath, runtimeTemplate);
     await installFile(environmentPath, updatedEnvironment);
     await run("systemctl", ["--user", "daemon-reload"]);
     await run("systemctl", ["--user", "enable", runtime, service]);

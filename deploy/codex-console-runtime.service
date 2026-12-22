@@ -20,7 +20,8 @@ Environment=CODEX_COMMAND=codex
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=-%h/.config/codex-console/environment
 ExecStartPre=/bin/sh -c 'until command -v "$CODEX_NODE" >/dev/null 2>&1 && [ -f "${CODEX_CONSOLE_RELEASE_DIR:-$CODEX_CONSOLE_REPO}/apps/daemon/dist/runtime.js" ]; do sleep 2; done'
-ExecStart=/bin/sh -c 'cd "${CODEX_CONSOLE_RELEASE_DIR:-$CODEX_CONSOLE_REPO}" && exec "$CODEX_NODE" apps/daemon/dist/runtime.js'
+# Both processes must start even when the configured project disk is offline.
+ExecStart=:/bin/sh -ec 'if ! (cd "$CODEX_CWD" 2>/dev/null); then export CODEX_CWD="$CODEX_CONSOLE_DATA_DIR/offline-workspace"; mkdir -p -m 700 "$CODEX_CWD"; echo "Default project unavailable, using offline workspace" >&2; fi; cd "${CODEX_CONSOLE_RELEASE_DIR:-$CODEX_CONSOLE_REPO}" && exec "$CODEX_NODE" apps/daemon/dist/runtime.js'
 Restart=always
 RestartSec=3
 TimeoutStartSec=infinity

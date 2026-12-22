@@ -58,11 +58,17 @@ describe("deferred deployment", () => {
       const release = path.join(root, "releases/version");
       await mkdir(build);
       await mkdir(path.join(repo, "node_modules"), { recursive: true });
+      await writeFile(path.join(repo, "node_modules/example.js"), "example");
       await writeFile(path.join(build, "artifact"), "verified build");
       await writeFile(path.join(repo, "package.json"), '{"type":"module"}');
       await prepareRelease(build, release, repo);
       expect(await readFile(path.join(release, "artifact"), "utf8")).toBe("verified build");
-      expect(await realpath(path.join(release, "node_modules"))).toBe(await realpath(path.join(repo, "node_modules")));
+      if (process.platform === "linux") {
+        await rm(path.join(repo, "node_modules"), { recursive: true });
+        expect(await readFile(path.join(release, "node_modules/example.js"), "utf8")).toBe("example");
+      } else {
+        expect(await realpath(path.join(release, "node_modules"))).toBe(await realpath(path.join(repo, "node_modules")));
+      }
       await expect(prepareRelease(build, release, repo)).rejects.toThrow();
     } finally { await rm(root, { recursive: true, force: true }); }
   });
