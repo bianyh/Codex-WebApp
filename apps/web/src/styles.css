@@ -687,3 +687,31 @@ html[data-theme] .app-shell:has(> .wallpaper-layer img) :is(.topbar,.timeline .m
   .agent-message .message-meta { gap: 4px; }
   .reply-copy button, .reply-copy label { width: 40px; height: 44px; margin-block: -7px; }
 }
+
+.agents-trigger { display: inline-flex; align-items: center; flex: none; gap: 4px; padding: 5px 8px; color: var(--blue); border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); font-size: 11px; }
+.agents-dialog { width: min(840px, 94vw); padding: 0; max-height: 86dvh; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--soft); box-shadow: 0 20px 60px #0005; font-size: 14px; }
+.agents-dialog::backdrop { background: #080b1166; }
+.agents-dialog header { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.agents-dialog header strong { margin-right: auto; }
+.agents-dialog > p { margin: 18px; }
+.agents-dialog [role=alert] { color: var(--red); }
+.agents-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); height: min(64dvh, 650px); }
+.agents-layout nav, .agents-layout section { overflow: auto; min-width: 0; overscroll-behavior: contain; padding: 12px; }
+.agents-layout nav { background: var(--bg); }
+.agents-layout nav button { display: block; width: 100%; background: transparent; border: 1px solid transparent; border-radius: 8px; color: inherit; padding: 10px; text-align: left; overflow-wrap: anywhere; }
+.agents-layout nav button[aria-pressed=true] { background: var(--panel-2); border-color: var(--blue); }
+.agents-layout nav span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 12px; }
+.agents-layout section { padding: 18px; overflow-wrap: anywhere; }
+.agents-layout small { display: block; margin: 4px 0; color: var(--muted); }
+.agents-layout h4 { margin: 20px 0 8px; color: var(--blue); font-size: 13px; }
+.agents-layout nav small { color: var(--green); }
+.agent-task, .agent-thread-card p { white-space: pre-wrap; line-height: 1.6; overflow-wrap: anywhere; }
+.agent-action { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+.agent-action small { flex: none; }
+@media (max-width: 720px) {
+  .agents-layout { grid-template-columns: 100%; grid-template-rows: auto minmax(0, 1fr); height: 70dvh; }
+  .agents-layout nav { display: flex; gap: 6px; padding: 8px; }
+  .agents-layout nav button { flex: 0 0 145px; }
+  .agents-layout nav strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .agents-layout nav span { -webkit-line-clamp: 1; }
+}

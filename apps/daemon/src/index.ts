@@ -1,3 +1,4 @@
+import { listSubagents, previewSubagent } from "./subagents.js";
 import { searchInput } from "./searchTypes.js";
 import { assistantInput, suggestSearch } from "./searchAssistant.js";
 import path from "node:path";
@@ -985,6 +986,20 @@ async function buildServer(): Promise<void> {
     const parsed = z.object({ archived: z.boolean().optional() }).safeParse(request.body ?? {});
     if (!parsed.success) return reply.code(400).send(failure(request, "invalid_refresh", "线程筛选必须有效"));
     return ok(request, { scheduled: threadIndex.request(parsed.data.archived ?? false, true) });
+  });
+  daemon.get<{ Params: { threadId: string } }>("/api/threads/:threadId/subagents", async (request, reply) => {
+    if (!(await requireAuth(request, reply))) return;
+    const { threadId } = request.params;
+    try {
+      return ok(request, await listSubagents(await codex.resolve(threadId), threadId));
+    } catch { return reply.code(503).send(failure(request, "subagents_unavailable", "子智能体列表暂不可用", true)); }
+  });
+  daemon.get<{ Params: { threadId: string; childId: string } }>("/api/threads/:threadId/subagents/:childId", async (request, reply) => {
+    if (!(await requireAuth(request, reply))) return;
+    const { threadId, childId } = request.params;
+    try {
+      return ok(request, await previewSubagent(await codex.resolve(threadId), threadId, childId));
+    } catch { return reply.code(503).send(failure(request, "subagent_unavailable", "暂时无法读取该子智能体的记录", true)); }
   });
   daemon.get<{ Params: { threadId: string; turnId: string }; Querystring: { cursor?: string; direction?: string } }>(
     "/api/threads/:threadId/process/:turnId", async (request, reply) => {

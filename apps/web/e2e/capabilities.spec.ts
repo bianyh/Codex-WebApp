@@ -6,7 +6,7 @@ const origin = "http://10.0.0.123:8787";
 const thread = { id: "capabilities", title: "Capabilities", cwd: "/tmp", status: "completed", model: "test-model", canRetry: true, runtimeSettings: { sandbox: "readOnly", approvalPolicy: "on-request", model: "test-model", effort: "medium", mode: "default" } };
 const model = { id: "test", model: "test-model", displayName: "Test", isDefault: true, inputModalities: ["text"], supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "" }, { reasoningEffort: "high", description: "" }], serviceTiers: [{ id: "priority", name: "Fast", description: "" }] };
 
-async function open(page: Page) {
+async function open(page: Page, children = false) {
   const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
   const mutations: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
   const actions: Record<string, unknown>[] = [];
@@ -34,6 +34,12 @@ async function open(page: Page) {
       else if (url.pathname.endsWith("/name")) { snapshot.thread.title = request.postDataJSON().name; data = null; }
       else if (url.pathname.endsWith("/fork")) data = { ...snapshot, thread: { ...snapshot.thread, id: "branch" } };
       else if (url.pathname === "/api/runtime/status") data = { quotas: { available: true, ordinaryUsageAllowed: false, entries: [{ id: "codex", name: "Codex", primary: { usedPercent: 80, windowDurationMins: 300, resetsAt: 1800000000 } }] }, mcp: { available: true, entries: [{ id: "m", name: "Local MCP", status: "connected", toolCount: 3 }] }, skills: { available: true, entries: [{ id: "s", name: "Test skill", status: "enabled", path: "/tmp/SKILL.md" }] }, plugins: { available: false, error: "提供商不支持", entries: [] }, hooks: { available: true, entries: [{ id: "h", name: "sessionStart", status: "trusted" }] } };
+      else if (url.pathname.endsWith("/subagents")) data = children ? [
+        { id: "ada", name: "Ada", task: "Inspect tests", status: "running" },
+        { id: "bob", name: "Bob", task: "Read docs", status: "idle" },
+      ] : [];
+      else if (url.pathname.endsWith("/subagents/ada")) data = { id: "ada", status: "running", model: "demo", progress: "Checking **tests**", actions: [{ label: "npm test" }] };
+      else if (url.pathname.endsWith("/subagents/bob")) data = { id: "bob", status: "completed", message: "Docs **ready**", actions: [] };
       else if (url.pathname.startsWith("/api/threads/")) data = snapshot;
       else if (url.pathname === "/api/fs/list") data = { path: "/tmp", root: "/tmp", parent: null, entries: [] };
       await route.fulfill({ json: { ok: true, data } }); return;
@@ -350,3 +356,33 @@ test("a broken event or image renderer cannot hide subsequent replies", async ({
   await expect(page.locator(".user-message")).toContainText("Initial prompt");
   expect(errors).toEqual([]);
 });
+
+for (const width of [390, 1440]) {
+  test(`subagent previews survive reload and leave the parent subscribed at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { errors, actions, emit } = await open(page, true);
+    const trigger = page.getByRole("button", { name: "查看子智能体" });
+    await expect(trigger).toContainText("2");
+    emit({ type: "thread_event", threadId: thread.id, event: { method: "item/completed", params: { item: {
+      id: "new-child", type: "subAgentActivity", agentThreadId: "alice", kind: "started", agentPath: "/root/alice",
+    } } } });
+    await expect(trigger).toContainText("3");
+    await trigger.click();
+    const panel = page.getByRole("dialog", { name: "子智能体", exact: true });
+    await panel.getByRole("button", { name: /Ada/ }).click();
+    await expect(panel.locator("code")).toHaveText("npm test");
+    await expect(panel.locator(".prose strong")).toHaveText("tests");
+    await panel.getByRole("button", { name: /Bob/ }).click();
+    await expect(panel.locator(".prose strong")).toHaveText("ready");
+    expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(panel).not.toBeVisible();
+    await expect(page.locator(".user-message")).toContainText("Initial prompt");
+    await page.reload();
+    await expect(trigger).toContainText("2");
+    await trigger.click();
+    await expect(panel.locator("code")).toHaveText("npm test");
+    expect(actions.filter(a => a.type === "subscribe_thread").every(a => a.threadId === thread.id)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+}

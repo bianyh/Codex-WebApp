@@ -95,9 +95,15 @@ export function structuredItem(raw: unknown): Partial<TimelineItem> | null {
   const durationMs = num(value.durationMs);
   if (value.type === "collabAgentToolCall" || value.type === "subAgentActivity") {
     const states = record(value.agentsStates);
-    const ids = Array.isArray(value.receiverThreadIds) ? value.receiverThreadIds.filter((id): id is string => typeof id === "string") : typeof value.agentThreadId === "string" ? [value.agentThreadId] : [];
-    return { kind: "agents", title: str(value.tool ?? value.kind) ?? "子代理", text: str(value.prompt), status: str(value.status),
-      agentThreads: ids.map((id) => ({ id, name: str(value.agentPath), status: str(record(states[id]).status), message: str(record(states[id]).message) })) };
+    const ids = new Set([...(Array.isArray(value.receiverThreadIds) ? value.receiverThreadIds : []),
+      value.agentThreadId, ...Object.keys(states)].filter((id): id is string => typeof id === "string" && !!id));
+    const activity = value.type === "subAgentActivity" ? str(value.kind) : undefined;
+    const status = activity === "started" || activity === "interacted" ? "running" : activity;
+    return { kind: "agents", title: str(value.tool ?? value.kind) ?? "子智能体", text: str(value.prompt), status: status ?? str(value.status),
+      agentThreads: [...ids].map(id => ({
+        id, name: str(value.agentPath), status: str(record(states[id]).status) ?? status,
+        message: str(record(states[id]).message), model: str(value.model), effort: str(value.reasoningEffort),
+      })) };
   }
   if (value.type === "webSearch") {
     const action = record(value.action);

@@ -87,7 +87,7 @@ export type TimelineItem = {
   metadata?: Record<string, unknown>;
   durationMs?: number;
   exitCode?: number;
-  agentThreads?: Array<{ id: string; name?: string; status?: string; message?: string }>;
+  agentThreads?: Subagent[];
   links?: Array<{ title: string; url: string; snippet?: string }>;
   imageData?: string;
 };
@@ -141,4 +141,13 @@ export type AdapterCapabilities = {
   supportsApprovals: boolean;
   supportsDiff: boolean;
   supportsPlan: boolean;
+};
+
+export type Subagent = {
+  id: string; name?: string; role?: string; task?: string; model?: string; effort?: string;
+  status?: string; message?: string; archived?: boolean;
+};
+export type SubagentPreview = Subagent & {
+  progress?: string; error?: string; partial?: boolean;
+  actions: { label: string; status?: string }[];
 };

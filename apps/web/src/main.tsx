@@ -1,3 +1,4 @@
+import { Subagents } from "./Subagents";
 import { MessageNavigation, useMessageNavigation } from "./MessageNavigation";
 import { ReplyCopy } from "./ReplyCopy";
 import { AdvancedSearch } from "./AdvancedSearch";
@@ -2090,6 +2091,9 @@ function App() {
             onClick={() => setContinueFrom(currentThread.id)}>
             {currentThread.profile === "official" ? "官方账号" : "API 账号"}<ArrowRightLeft size={12} />
           </button>}
+          {snapshot && <Subagents key={snapshot.thread.id} threadId={snapshot.thread.id}
+            items={snapshot.items} api={api} active={turnIsActive}
+            renderText={text => <MessageMarkdown text={text} cwd={snapshot.thread.cwd} />} />}
           <span className="meta-divider" />
           <span title="Codex 当前运行模型">{snapshot?.thread.runtimeSettings?.model ?? snapshot?.thread.model ?? currentModelLabel}</span>
           {snapshot?.thread.runtimeSettings?.effort && <span>{snapshot.thread.runtimeSettings.effort}</span>}
