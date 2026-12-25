@@ -10,6 +10,7 @@ import React, {
   useLayoutEffect,
   useMemo,
   useRef,
+  useSyncExternalStore,
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
@@ -1045,6 +1046,41 @@ function ContextPanel({
   );
 }
 
+// Only the composer subscribes to keystrokes. Send and fork read the latest
+// draft synchronously, even before React has committed the next render.
+function createDraft() {
+  let text = "";
+  const listeners = new Set<() => void>();
+  return {
+    read: () => text,
+    hasText: () => /\S/.test(text),
+    set(value: string) {
+      if (value === text) return;
+      text = value;
+      listeners.forEach(listener => listener());
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+type Draft = ReturnType<typeof createDraft>;
+
+function ComposerInput({ draft, ...props }: { draft: Draft } & React.ComponentPropsWithRef<"textarea">) {
+  const value = useSyncExternalStore(draft.subscribe, draft.read);
+  return <textarea {...props} value={value} onChange={event => draft.set(event.target.value)} />;
+}
+
+function SendButton({ draft, hasAttachments, disabled, onSend }: {
+  draft: Draft; hasAttachments: boolean; disabled: boolean; onSend: () => void;
+}) {
+  const hasText = useSyncExternalStore(draft.subscribe, draft.hasText);
+  return <button className="send-button" disabled={disabled || (!hasText && !hasAttachments)}
+    onClick={onSend} aria-label="发送"><Send size={16} /></button>;
+}
+
 function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const wallpaper = useWallpaper(authenticated === true);
@@ -1075,7 +1111,8 @@ function App() {
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState(() => storedBoolean("codex-console-left-sidebar-collapsed"));
   const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(() => storedBoolean("codex-console-right-sidebar-collapsed"));
   const [connection, setConnection] = useState("connecting");
-  const [input, setInput] = useState("");
+  const [composerDraft] = useState(createDraft);
+  const setInput = composerDraft.set;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [requests, setRequests] = useState<RequestItem[]>([]);
@@ -1817,7 +1854,7 @@ function App() {
     : undefined;
   const attachmentDrop = useFileDrop((files) => void uploadFiles(files), setError, attachmentDropBlocked);
   const send = async () => {
-    const text = input.trim();
+    const text = composerDraft.read().trim();
     if (
       (!text && attachments.length === 0) ||
       activeUpload.current ||
@@ -2241,10 +2278,9 @@ function App() {
               </div>
             )}
             {uploadProgress && <FileUploadProgress progress={uploadProgress} />}
-            <textarea
+            <ComposerInput
               ref={composerRef}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
+              draft={composerDraft}
               onPaste={(event) => {
                 const files = filesFromClipboard(event.clipboardData);
                 if (files.length === 0) return;
@@ -2326,14 +2362,8 @@ function App() {
                     <Square size={15} fill="currentColor" />
                   </button>
                 )}
-                <button
-                  className="send-button"
-                  disabled={(!input.trim() && attachments.length === 0) || busy || uploading}
-                  onClick={() => void send()}
-                  aria-label="发送"
-                >
-                  <Send size={16} />
-                </button>
+                <SendButton draft={composerDraft} hasAttachments={attachments.length > 0}
+                  disabled={busy || uploading} onSend={() => void send()} />
               </div>
             </div>
           </div>
@@ -2374,7 +2404,7 @@ function App() {
           if (!fork?.thread?.id || fork.thread.id === continueFrom || fork.thread.profile !== options.profile || !Array.isArray(fork.items)) {
             throw new Error("未收到目标账号的会话，请刷新列表检查");
           }
-          openFork(fork, continueFrom, input, options);
+          openFork(fork, continueFrom, composerDraft.read(), options);
         }} />}
       {permissionsFor && snapshot?.thread.id === permissionsFor && <ThreadPermissionsDialog key={permissionsFor}
         thread={snapshot.thread} queued={queuedTurns.length}

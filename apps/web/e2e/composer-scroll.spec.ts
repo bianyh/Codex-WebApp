@@ -159,3 +159,22 @@ for (const width of [390, 1440]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("draft survives incoming replies in long threads and sends the latest text", async ({ page }) => {
+  const { emit } = await openConsole(page);
+  await expectLatest(page, "first");
+  const input = page.locator(".composer textarea");
+  const send = page.locator(".send-button");
+  await input.fill("   ");
+  await expect(send).toBeDisabled();
+  await input.fill("请继续");
+  emit({ type: "thread_event", threadId: "first", event: { method: "item/completed", params: {
+    item: { id: "update", type: "agentMessage", phase: "final_answer", text: "Incoming reply" }
+  } } });
+  await expect(page.locator(".timeline")).toContainText("Incoming reply");
+  await expect(input).toHaveValue("请继续");
+  await page.keyboard.insertText("处理");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.locator(".timeline")).toContainText("请继续处理");
+  await expect(input).toHaveValue("");
+});
