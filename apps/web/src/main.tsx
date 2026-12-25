@@ -1,3 +1,4 @@
+import { ReplyCopy } from "./ReplyCopy";
 import { AdvancedSearch } from "./AdvancedSearch";
 import { preferredAccount, defaultsKey, loadDefaults } from "./ThreadDefaults";
 import React, {
@@ -505,6 +506,7 @@ const TimelineItem = memo(function TimelineItem(props: TimelineItemProps) {
 });
 
 function TimelineItemContent({ item, cwd, isLastUser = false, editable = false, editUnavailableReason, onEdit, onOpenFile, onBranch, branchDisabledReason }: TimelineItemProps) {
+  const replyBody = useRef<HTMLDivElement>(null);
   const branchButton = onBranch && !item.queueId && !item.id.startsWith("local-user-") && <button type="button" className="message-branch-button" disabled={Boolean(branchDisabledReason) || !item.turnId} onClick={() => onBranch(item)} title={branchDisabledReason ?? (!item.turnId ? "请刷新对话以读取分支位置" : "从这轮对话创建新分支")} aria-label="从这里创建分支"><GitBranch size={14} /></button>;
   if (["agents", "search", "image", "review", "sleep", "compaction"].includes(item.kind)) return <StructuredItem item={item} cwd={cwd} onOpenFile={onOpenFile} />;
   if (item.kind === "user")
@@ -538,9 +540,10 @@ function TimelineItemContent({ item, cwd, isLastUser = false, editable = false, 
           <div className="message-meta">
             Codex{" "}
             <span>{itemTimestamp(item)} · {isFinalAgentMessage(item) ? "最终回复" : item.status === "inProgress" ? "正在生成" : "执行过程"}</span>
+            {item.text && <ReplyCopy text={item.text} prose={replyBody} />}
             {isFinalAgentMessage(item) && branchButton}
           </div>
-          <div className="prose">
+          <div className="prose" ref={replyBody}>
             <MessageMarkdown text={item.text ?? ""} cwd={cwd} onOpenFile={onOpenFile} />
           </div>
         </div>

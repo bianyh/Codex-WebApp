@@ -36,6 +36,7 @@ async function openConsole(page: Page, { clipboard = "api", light = false, messa
       configurable: true,
       value: () => copied,
     });
+    if (mode === "native") return;
     if (mode === "api") {
       Object.defineProperty(navigator, "clipboard", {
         configurable: true,
@@ -203,4 +204,39 @@ test("fenced Mermaid supports other diagram types and exposes invalid source", a
   await expect(diagrams.last().locator("pre")).toBeVisible();
   await diagrams.last().getByRole("button", { name: "复制 Mermaid 源码" }).click();
   await expect.poll(() => page.evaluate(() => (window as Window & { __getCopiedText?: () => string }).__getCopiedText?.())).toBe(invalidSource);
+});
+
+test("copy whole reply preserves original Markdown and offers readable plain text", async ({ page }) => {
+  const message = "# **答案**\n\n公式 $x^2$\n\n" + markdown + "\n\n| A | B |\n|---|---|\n|甲|乙|";
+  await openConsole(page, { message });
+  const copied = () => page.evaluate(() => (window as Window & { __getCopiedText: () => string }).__getCopiedText());
+  await page.getByRole("button", { name: "复制整条回复（Markdown）" }).click();
+  await expect.poll(copied).toBe(message);
+  await page.getByLabel("选择复制格式").selectOption("纯文本");
+  await expect.poll(copied).toContain("A\tB\n甲\t乙");
+  const text = await copied();
+  expect(text).toContain("答案");
+  expect(text).toContain("  return answer;");
+  expect(text.split("x^2")).toHaveLength(2);
+  expect(text).not.toMatch(/复制|代码|最终回复|Show code|\*\*|\x60/);
+});
+
+test("mobile LAN rich copy supplies HTML and plain text without internal image URLs", async ({ page }) => {
+  await openConsole(page, { light: true, clipboard: "native", message: "**示例**\n\n![配图](/tmp/private.png)\n\n" + markdown });
+  await page.getByLabel("选择复制格式").selectOption("富文本");
+  await expect(page.getByText("已复制富文本", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.evaluate(() => {
+    const editor = document.createElement("div");
+    editor.contentEditable = "true";
+    editor.id = "paste-test";
+    document.body.append(editor);
+    editor.focus();
+  });
+  await page.keyboard.press("Control+v");
+  const editor = page.locator("#paste-test");
+  await expect(editor.locator("strong, b").first()).toHaveText("示例");
+  await expect(editor).toContainText("配图");
+  await expect(editor).toContainText("return answer;");
+  expect(await editor.innerHTML()).not.toMatch(/button|private.png|api\/fs/);
 });
