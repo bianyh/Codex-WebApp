@@ -240,3 +240,30 @@ test("mobile LAN rich copy supplies HTML and plain text without internal image U
   await expect(editor).toContainText("return answer;");
   expect(await editor.innerHTML()).not.toMatch(/button|private.png|api\/fs/);
 });
+
+test("fullscreen Mermaid fits, zooms, pans and returns to the inline diagram", async ({ page }) => {
+  await openConsole(page, { message: 'flowchart LR\n A --> B --> C --> D --> E --> F --> G --> H --> I --> J' });
+  const open = page.getByRole('button', { name: '全屏查看 Mermaid 图表' });
+  await open.click();
+  const viewer = page.getByRole('dialog', { name: 'Mermaid 全屏预览' });
+  const image = viewer.getByRole('img', { name: 'Mermaid 图表' });
+  await expect(image).toBeInViewport({ ratio: 1 });
+  await page.mouse.move(720, 450);
+  await page.mouse.wheel(0, -200);
+  await expect(viewer.locator('output')).not.toHaveText('100%');
+  const start = await image.boundingBox();
+  await page.mouse.down();
+  await page.mouse.move(810, 500);
+  await page.mouse.up();
+  await expect.poll(async () => (await image.boundingBox())!.x - start!.x).toBeCloseTo(90, 0);
+  await viewer.getByText('适应窗口').click();
+  await expect(image).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  await expect(viewer).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open.click();
+  await viewer.getByLabel('放大').click();
+  await expect(viewer.locator('output')).toHaveText('125%');
+  await viewer.getByLabel('关闭全屏预览').click();
+  await expect(open).toBeVisible();
+});
