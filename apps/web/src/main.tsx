@@ -713,7 +713,7 @@ function DeferredProcess({ threadId, turnId, olderCursor, recentState, visibleId
   </section>;
 }
 
-function TimelineSegments({
+const TimelineSegments = memo(function TimelineSegments({
   threadId,
   items,
   cwd,
@@ -770,7 +770,7 @@ function TimelineSegments({
       })}
     </>
   );
-}
+});
 
 function ApprovalBar({
   request,
@@ -1068,11 +1068,6 @@ function createDraft() {
 
 type Draft = ReturnType<typeof createDraft>;
 
-function ComposerInput({ draft, ...props }: { draft: Draft } & React.ComponentPropsWithRef<"textarea">) {
-  const value = useSyncExternalStore(draft.subscribe, draft.read);
-  return <textarea {...props} value={value} onChange={event => draft.set(event.target.value)} />;
-}
-
 function SendButton({ draft, hasAttachments, disabled, onSend }: {
   draft: Draft; hasAttachments: boolean; disabled: boolean; onSend: () => void;
 }) {
@@ -1155,6 +1150,12 @@ function App() {
   const timelineRef = useRef<HTMLDivElement>(null);
   const timelineContentRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  // Leave keystrokes and IME composition to the browser. Only external edits
+  // (retry, thread switch, send) need to write back into the native control.
+  useLayoutEffect(() => composerDraft.subscribe(() => {
+    const field = composerRef.current;
+    if (field && field.value !== composerDraft.read()) field.value = composerDraft.read();
+  }), [composerDraft]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<UploadAttachment[]>([]);
   const hadStoredDefaultModel = useRef(localStorage.getItem("codex-console-default-model") !== null);
@@ -2001,6 +2002,18 @@ function App() {
       }),
     );
   };
+  const lastUserItem = snapshot ? [...snapshot.items].reverse().find((item) => item.kind === "user") : undefined;
+  // A reconnect can replace thousands of live events with a bounded preview.
+  // The previous offset must not cut off the entire replacement timeline.
+  const itemCount = snapshot?.items.length ?? 0;
+  const windowStart = Math.min(visibleStart, Math.max(0, itemCount - INITIAL_TIMELINE_ITEMS));
+  const timelineStart = trimTimelineRef.current ? Math.max(windowStart, itemCount - TIMELINE_MAX_ITEMS) : windowStart;
+  const visibleTimelineItems = useMemo(() => snapshot?.items.slice(timelineStart) ?? [], [snapshot?.items, timelineStart]);
+  const threadId = snapshot?.thread.id;
+  const toggleProcess = useCallback(() => {
+    sessionStorage.setItem("process-expanded:" + threadId, String(!processExpanded));
+    setProcessExpanded(!processExpanded);
+  }, [threadId, processExpanded]);
   if (authenticated === null)
     return (
       <div className="loading-screen">
@@ -2017,13 +2030,6 @@ function App() {
   const currentModelLabel =
     activeModels.find((entry) => entry.model === selectedModel)?.displayName ??
     (selectedModel || currentThread?.model || "Codex");
-  const lastUserItem = snapshot ? [...snapshot.items].reverse().find((item) => item.kind === "user") : undefined;
-  // A reconnect can replace thousands of live events with a bounded preview.
-  // The previous offset must not cut off the entire replacement timeline.
-  const itemCount = snapshot?.items.length ?? 0;
-  const windowStart = Math.min(visibleStart, Math.max(0, itemCount - INITIAL_TIMELINE_ITEMS));
-  const timelineStart = trimTimelineRef.current ? Math.max(windowStart, itemCount - TIMELINE_MAX_ITEMS) : windowStart;
-  const visibleTimelineItems = snapshot?.items.slice(timelineStart) ?? [];
   const openGoalPanel = () => {
     setContextTab("goal");
     if (window.matchMedia("(min-width: 1121px)").matches) setRightSidebarCollapsed(false);
@@ -2198,10 +2204,7 @@ function App() {
                 cwd={snapshot.thread.cwd}
                 isRunning={turnIsActive}
                 processExpanded={processExpanded}
-                onToggleProcess={() => {
-                  sessionStorage.setItem("process-expanded:" + snapshot.thread.id, String(!processExpanded));
-                  setProcessExpanded(!processExpanded);
-                }}
+                onToggleProcess={toggleProcess}
                 lastUserItem={lastUserItem}
                 canEditLastMessage={snapshot.thread.canRetry === true}
                 editUnavailableReason="该线程仍被另一个 Codex 窗口占用，请关闭原窗口或从本控制台打开后再编辑"
@@ -2278,9 +2281,10 @@ function App() {
               </div>
             )}
             {uploadProgress && <FileUploadProgress progress={uploadProgress} />}
-            <ComposerInput
+            <textarea
               ref={composerRef}
-              draft={composerDraft}
+              defaultValue={composerDraft.read()}
+              onChange={event => setInput(event.currentTarget.value)}
               onPaste={(event) => {
                 const files = filesFromClipboard(event.clipboardData);
                 if (files.length === 0) return;
@@ -2288,7 +2292,7 @@ function App() {
                 void uploadFiles(files);
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                if (!e.nativeEvent.isComposing && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault();
                   void send();
                 }
