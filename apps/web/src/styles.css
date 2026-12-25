@@ -190,16 +190,21 @@ html[data-theme="light"] .load-earlier-button:hover:not(:disabled) { background:
 html[data-theme="light"] .timeline-error-card { border-color: #e2b7b9; background: #fff2f2; color: #8c3438; }
 html[data-theme="light"] .timeline-error-icon, html[data-theme="light"] .timeline-error-title { color: #a43d42; }
 html[data-theme="light"] .timeline-error-card .prose { color: #7b3c40; }
-.message-nav-controls { position: absolute; z-index: 5; right: 24px; bottom: 154px; width: 34px; display: grid; grid-template-rows: 34px 22px 34px; align-items: center; border: 1px solid #363c46; border-radius: 7px; overflow: hidden; background: #20242b; box-shadow: 0 8px 24px #0007; }
-.message-nav-controls button { width: 34px; height: 34px; display: grid; place-items: center; border: 0; background: transparent; color: #c7cfda; }
-.message-nav-controls button:hover:not(:disabled) { background: #343b46; color: #fff; }
-.message-nav-controls button:disabled { color: #555f6d; cursor: not-allowed; }
-.message-nav-controls span { display: grid; place-items: center; height: 22px; border-top: 1px solid #303640; border-bottom: 1px solid #303640; color: #818b99; font-size: 9px; white-space: nowrap; }
-.jump-button { right: 70px; }
+.message-nav-controls { position: absolute; z-index: 5; right: 24px; bottom: 154px; min-width: 44px; display: grid; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); box-shadow: 0 5px 18px #0003; }
+.message-nav-controls button { display: grid; place-items: center; height: 34px; padding: 0 6px; border: 0; border-radius: 7px; color: var(--soft); background: transparent; }
+.message-nav-controls button:hover:not(:disabled) { background: var(--panel-2); color: var(--blue); }
+.message-nav-controls button:disabled { opacity: .42; cursor: not-allowed; }
+.message-nav-controls .message-position { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--blue); border-block: 1px solid var(--line); border-radius: 0; }
+.message-jump-form { position: absolute; right: calc(100% + 8px); top: 50%; transform: translateY(-50%); background: var(--panel); padding: 8px; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 4px 18px #0003; }
+.message-jump-form, .message-jump-form label { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--soft); font-size: 12px; }
+.message-jump-form input { background: var(--bg); color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 5px; font-size: 16px; width: 68px; }
+.message-jump-form button { background: var(--panel-2); color: var(--blue); }
+.jump-button { right: 102px; }
+.message-nav-controls:has(form) + .jump-button { visibility: hidden; }
 .prose a[title^="预览文件"] { cursor: pointer; text-decoration: underline; text-decoration-color: #6b91c9; text-underline-offset: 2px; }
 @media (max-width: 720px) {
   .message-nav-controls { right: 12px; bottom: 148px; }
-  .jump-button { right: 56px; bottom: 151px; }
+  .jump-button { right: 90px; bottom: 151px; }
 }
 
 /* Text previews keep a fixed gutter so line numbers remain aligned while the

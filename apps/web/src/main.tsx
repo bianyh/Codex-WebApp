@@ -1,3 +1,4 @@
+import { MessageNavigation, useMessageNavigation } from "./MessageNavigation";
 import { ReplyCopy } from "./ReplyCopy";
 import { AdvancedSearch } from "./AdvancedSearch";
 import { preferredAccount, defaultsKey, loadDefaults } from "./ThreadDefaults";
@@ -1121,7 +1122,8 @@ function App() {
   const hadStoredDefaultModel = useRef(localStorage.getItem("codex-console-default-model") !== null);
   const freshThreadRef = useRef<string | null>(null);
   const [autoFollow, setAutoFollow] = useState(true);
-  const [messageNavigation, setMessageNavigation] = useState({ index: 0, count: 0 });
+  const navigation = useMessageNavigation(timelineRef, snapshot?.items, snapshot?.thread.id);
+  const updateMessageNavigation = navigation.update;
   const [processExpanded, setProcessExpanded] = useState(true);
   const [visibleStart, setVisibleStart] = useState(0);
   const selectedProfile = selected
@@ -1207,22 +1209,6 @@ function App() {
     }
   }, []);
 
-  const updateMessageNavigation = useCallback(() => {
-    const container = timelineRef.current;
-    if (!container) return;
-    const nodes = Array.from(container.querySelectorAll<HTMLElement>("[data-user-message='true']"));
-    if (nodes.length === 0) {
-      setMessageNavigation((current) => current.count === 0 ? current : { index: 0, count: 0 });
-      return;
-    }
-    const anchor = container.getBoundingClientRect().top + 32;
-    let index = 0;
-    nodes.forEach((node, candidate) => {
-      if (node.getBoundingClientRect().top <= anchor) index = candidate;
-    });
-    setMessageNavigation((current) => current.index === index && current.count === nodes.length ? current : { index, count: nodes.length });
-  }, []);
-
   const cancelEntryScroll = useThreadEntryScroll({
     selected, renderedThreadId: snapshot?.thread.id, itemCount: snapshot?.items.length ?? 0,
     visibleStart, initialCount: INITIAL_TIMELINE_ITEMS, setVisibleStart,
@@ -1230,22 +1216,6 @@ function App() {
     reset: () => { trimTimelineRef.current = true; pendingPrependHeightRef.current = null; setAutoFollow(true); },
     positioned: () => { setAutoFollow(true); updateMessageNavigation(); },
   });
-  const navigateUserMessage = useCallback((direction: -1 | 1) => {
-    const container = timelineRef.current;
-    if (!container) return;
-    cancelEntryScroll();
-    const nodes = Array.from(container.querySelectorAll<HTMLElement>("[data-user-message='true']"));
-    if (nodes.length === 0) return;
-    const targetIndex = Math.max(0, Math.min(nodes.length - 1, messageNavigation.index + direction));
-    const target = nodes[targetIndex];
-    if (!target) return;
-    const containerTop = container.getBoundingClientRect().top;
-    const targetTop = container.scrollTop + target.getBoundingClientRect().top - containerTop - 18;
-    setAutoFollow(false);
-    setMessageNavigation({ index: targetIndex, count: nodes.length });
-    container.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
-  }, [messageNavigation.index]);
-
   const loadThreads = useCallback(async (cursor?: string, background = false) => {
     const generation = ++threadListGeneration.current;
     const params = new URLSearchParams({ page: "true", archived: String(archivedThreads), search: threadQuery });
@@ -2212,26 +2182,14 @@ function App() {
           )}
           </div>
         </div>
-        {messageNavigation.count > 1 && (
-          <div className="message-nav-controls" aria-label="用户消息导航">
-            <button
-              onClick={() => navigateUserMessage(-1)}
-              disabled={messageNavigation.index <= 0}
-              title="定位到上一条用户消息"
-              aria-label="定位到上一条用户消息"
-            >
-              <ArrowUp size={16} />
-            </button>
-            <span>{messageNavigation.index + 1}/{messageNavigation.count}</span>
-            <button
-              onClick={() => navigateUserMessage(1)}
-              disabled={messageNavigation.index >= messageNavigation.count - 1}
-              title="定位到下一条用户消息"
-              aria-label="定位到下一条用户消息"
-            >
-              <ArrowDown size={16} />
-            </button>
-          </div>
+        {navigation.count > 0 && (
+          <MessageNavigation key={snapshot?.thread.id} {...navigation} jump={index => {
+            cancelEntryScroll();
+            const position = navigation.request(index);
+            if (position === undefined) return;
+            trimTimelineRef.current = false;
+            if (position < timelineStart) setVisibleStart(Math.max(0, position - 1));
+          }} />
         )}
         {!autoFollow && (
           <button

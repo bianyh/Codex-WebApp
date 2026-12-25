@@ -116,3 +116,46 @@ for (const width of [390, 768]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true); expect(errors).toEqual([]);
   });
 }
+
+for (const width of [390, 1440]) {
+  test(`message navigation returns to the current question and jumps across history at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { errors } = await openConsole(page);
+    await expectLatest(page, "first");
+    const counter = page.locator(".message-position");
+    const up = page.getByRole("button", { name: "定位到上一条用户消息" });
+    const input = page.getByLabel("提问序号", { exact: true });
+    const expectAt = async (n: number) => {
+      await expect(counter).toHaveText(n + "/360");
+      const question = page.locator('[data-item-id="first-' + ((n - 1) * 2) + '"]');
+      await expect.poll(() => question.evaluate(el =>
+        Math.abs(el.getBoundingClientRect().top - el.closest(".timeline")!.getBoundingClientRect().top - 18)
+      )).toBeLessThan(3);
+    };
+    await counter.click();
+    await input.fill("361");
+    await input.press("Enter");
+    await expect(input).toBeVisible();
+    await input.fill("12");
+    await input.press("Enter");
+    await expectAt(12);
+    await page.locator(".timeline").hover(); await page.mouse.wheel(0, 90);
+    await expect(up).toHaveAttribute("title", "回到本次提问");
+    await up.click();
+    await expectAt(12);
+    await up.click();
+    await expectAt(11);
+    await page.getByRole("button", { name: "定位到下一条用户消息" }).click();
+    await expectAt(12);
+    await counter.click();
+    await input.fill("1");
+    await page.getByRole("button", { name: "跳转", exact: true }).click();
+    await expect(counter).toHaveText("1/360");
+    await expect(up).toBeDisabled();
+    await page.locator(".timeline").hover(); await page.mouse.wheel(0, 100);
+    await expect(up).toBeEnabled();
+    await up.click();
+    await expect(up).toBeDisabled();
+    expect(errors).toEqual([]);
+  });
+}
