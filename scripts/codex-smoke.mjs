@@ -24,7 +24,15 @@ async function stopTestProcess(proc) {
 delete process.env.CODEX_OFFICIAL_PROXY_URL;
 delete process.env.CODEX_OFFICIAL_HOME;
 delete process.env.CODEX_SQLITE_HOME;
-const root = await realpath(await mkdtemp(path.join(tmpdir(), "codex-console-smoke-")));
+// A Windows CLI helper can survive its launcher and keep its working directory
+// locked. Only the supervisor removes the fixture, after its private job ends.
+const inJob = isWindows && process.argv[2] === "--windows-smoke-worker";
+if (isWindows && !inJob) {
+  const { runWindowsSmoke } = await import("./windows-smoke.mjs");
+  process.exit(await runWindowsSmoke(import.meta.url));
+}
+const root = inJob ? process.env.CODEX_SMOKE_ROOT : await realpath(await mkdtemp(path.join(tmpdir(), "codex-console-smoke-")));
+delete process.env.CODEX_SMOKE_ROOT;
 const home = path.join(root, "codex");
 await mkdir(home);
 // Other threads can make background requests (for example after a goal
@@ -505,5 +513,5 @@ requires_openai_auth = false
   await stopTestProcess(runtime);
   await stopTestProcess(child);
   await new Promise((resolve) => provider.close(resolve));
-  await rm(root, { recursive: true, force: true, maxRetries: isWindows ? 10 : 0, retryDelay: 150 });
+  if (!inJob) await rm(root, { recursive: true, force: true });
 }
