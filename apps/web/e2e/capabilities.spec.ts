@@ -452,3 +452,55 @@ for (const width of [390, 1440]) {
     expect(errors).toEqual([]);
   });
 }
+
+for (const width of [390, 1440]) {
+  test("task controls separate immediate guidance, queue, pause and recovery at " + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { actions, emit, errors } = await open(page);
+    const requests: Record<string, unknown>[] = [];
+    const running = { profile: "api", turnId: "active", auto: true, phase: "running", attempts: 0 };
+    const activity = (active: boolean) => emit({ type: "thread_activity", activity: {
+      threadId: thread.id, status: active ? "running" : "completed",
+      activitySource: "console", activeTurnId: active ? "active" : undefined, canInterrupt: active,
+    } });
+    await page.route("**/api/threads/capabilities/control", async route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      await route.fulfill({ json: { ok: true, data: {
+        ...running, phase: body.action === "pause" ? "pausing" : "running",
+      } } });
+    });
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const auto = button("网络中断自动恢复");
+    await expect(auto).toHaveAttribute("aria-pressed", "false");
+    activity(true);
+    await expect(button("暂停当前任务")).toBeVisible();
+    await auto.click();
+    await expect(auto).toHaveAttribute("aria-pressed", "true");
+    const composer = page.locator(".composer textarea");
+    await composer.fill("later");
+    await button("加入后续指令").click();
+    await expect.poll(() => actions.find(a => a.text === "later")?.type).toBe("queue_turn");
+    emit({ type: "turn_queued", threadId: thread.id, text: "later", queuedId: "later" });
+    await composer.fill("now");
+    await button("发送").click();
+    await expect.poll(() => actions.find(a => a.text === "now")?.type).toBe("steer_turn");
+    await button("暂停当前任务").click();
+    await expect(page.locator(".task-status")).toContainText("正在暂停");
+    activity(false);
+    emit({ type: "turn_control", threadId: thread.id, control: { ...running, phase: "paused" } });
+    await expect(page.locator(".task-status")).toHaveText("已暂停");
+    await button("继续执行").click();
+    await expect.poll(() => requests).toEqual([
+      { action: "auto", enabled: true }, { action: "pause", turnId: "active" }, { action: "continue", turnId: "active" },
+    ]);
+    emit({ type: "turn_control", threadId: thread.id, control: { ...running, phase: "retrying", retryAt: Date.now() + 30000 } });
+    await expect(page.locator(".task-status")).toContainText("秒后重试");
+    await expect(button("取消本次续接")).toBeInViewport();
+    await expect(button("执行下一条指令")).toBeInViewport();
+    expect(await page.locator(".composer").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await button("执行下一条指令").click();
+    await expect.poll(() => requests.at(-1)).toEqual({ action: "next", turnId: "active" });
+    expect(errors).toEqual([]);
+  });
+}

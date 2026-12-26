@@ -39,6 +39,11 @@ await mkdir(home);
 // update). Gate only the turn under test and track its actual response ID.
 const survivorText = "Continue across Web crash " + randomUUID();
 const releaseReply = Promise.withResolvers();
+const networkText = "network test " + randomUUID();
+let interruptNetwork = false;
+const pauseText = "Wait to be paused " + randomUUID();
+const releasePause = Promise.withResolvers();
+let pauseSeen = false;
 let survivorRequests = 0;
 let survivorReply;
 let requests = 0;
@@ -52,6 +57,10 @@ const provider = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
   lastProviderBody = body;
+  if (!pauseSeen && body.includes(pauseText)) {
+    pauseSeen = true;
+    await releasePause.promise;
+  }
   const survivor = body.includes(survivorText);
   if (survivor) {
     survivorRequests++;
@@ -67,6 +76,10 @@ const provider = createServer(async (request, response) => {
   response.writeHead(200, { "content-type": "text/event-stream" });
   const event = (type, body) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...body })}\n\n`);
   event("response.created", { response: { id, status: "in_progress", output: [] } });
+  if (interruptNetwork && body.includes(networkText)) {
+    response.end();
+    return;
+  }
   event("response.output_item.added", { output_index: 0, item: { ...message, status: "in_progress", content: [] } });
   event("response.content_part.added", { item_id: message.id, output_index: 0, content_index: 0, part: { type: "output_text", text: "", annotations: [] } });
   event("response.output_text.delta", { item_id: message.id, output_index: 0, content_index: 0, delta: message.content[0].text });
@@ -78,7 +91,7 @@ const provider = createServer(async (request, response) => {
 });
 await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
 const providerPort = provider.address().port;
-await writeFile(path.join(home, "config.toml"), `model = "smoke-model"\nmodel_provider = "smoke"\n[model_providers.smoke]\nname = "Isolated smoke provider"\nbase_url = "http://127.0.0.1:${providerPort}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n`, { mode: 0o600 });
+await writeFile(path.join(home, "config.toml"), `model = "smoke-model"\nmodel_provider = "smoke"\n[model_providers.smoke]\nname = "Isolated smoke provider"\nbase_url = "http://127.0.0.1:${providerPort}/v1"\nwire_api = "responses"\nstream_max_retries = 1\nrequires_openai_auth = false\n`, { mode: 0o600 });
 const smokeEnv = { ...process.env, CODEX_HOME: home };
 const codexSpec = resolveCommandForSpawn(process.env.CODEX_COMMAND ?? "codex", ["app-server", "--listen", "stdio://"], smokeEnv);
 const child = spawn(codexSpec.command, codexSpec.args, {
@@ -393,6 +406,45 @@ requires_openai_auth = false
   await until(() => controlEvents.filter((event) => event.event?.method === "turn/completed").length === 2, "queue drain");
   assert.equal((await http(queueUrl)).length, 0);
   assert.ok(controlEvents.some((event) => event.event?.method === "thread/settings/updated" && event.event.params.threadSettings.collaborationMode.mode === "default"));
+  const controls = `/api/threads/${controlId}/control`;
+  assert.equal((await fetch(base + controls, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 401);
+  await http(controls, "POST", { action: "auto", enabled: true });
+  controlSend({ type: "start_turn", text: pauseText });
+  await until(() => pauseSeen, "in-flight request to pause");
+  const pausedTurn = await until(() => {
+    const started = controlEvents.filter(event => event.event?.method === "turn/started");
+    return started.length === 3 && started.at(-1).event.params.turn.id;
+  }, "turn to pause");
+  controlSend({ type: "queue_turn", text: "After continuation" });
+  await until(async () => (await http(queueUrl)).length === 1, "queue behind pause");
+  await http(controls, "POST", { action: "pause", turnId: pausedTurn });
+  await until(() => controlEvents.some(event => event.type === "turn_control" && event.control.phase === "paused"), "pause confirmed");
+  releasePause.resolve();
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  const paused = await http(`/api/threads/${controlId}`);
+  assert.equal(paused.control.phase, "paused");
+  assert.equal(paused.control.auto, true);
+  assert.equal((await http(queueUrl)).length, 1);
+  await http(controls, "POST", { action: "continue", turnId: pausedTurn });
+  await until(() => controlEvents.filter(event => event.event?.method === "turn/completed").length === 5, "continue then run queued instruction");
+  assert.equal((await http(queueUrl)).length, 0);
+  const continuedMessages = (await http(`/api/threads/${controlId}`)).items.filter(item => item.kind === "user");
+  assert.equal(continuedMessages.at(-3).text, pauseText);
+  assert.match(continuedMessages.at(-2).text, /上次中断/);
+  assert.equal(continuedMessages.at(-1).text, "After continuation");
+  console.log("Manual pause blocks automatic recovery and queued work until explicit continuation: passed");
+
+  // End the SSE stream before response.completed through the CLI's own
+  // retries. Only a new turn after the final failure should succeed.
+  interruptNetwork = true;
+  controlSend({ type: "start_turn", text: networkText });
+  await until(() => controlEvents.some(event => event.event?.method === "turn/completed" && event.event.params.turn.status === "failed"), "network failure");
+  interruptNetwork = false;
+  await until(() => controlEvents.some(event => event.type === "turn_control" && event.control.phase === "retrying"), "retrying");
+  await until(() => controlEvents.filter(event => event.event?.method === "turn/completed").length === 7, "auto-reconnect");
+  assert.equal(controlEvents.filter(event => event.event?.method === "turn/completed").at(-1).event.params.turn.status, "completed");
+  await http(controls, "POST", { action: "auto", enabled: false });
+  console.log("Automatic continuation after native retries and terminal stream failure: passed");
   await http(`/api/threads/${controlId}/name`, "PATCH", { name: "Native capability smoke" });
   const page = await http("/api/threads?page=true&search=Native%20capability");
   assert.ok(page.threads.some((entry) => entry.id === controlId));
@@ -506,6 +558,7 @@ requires_openai_auth = false
   if (stderr) console.error(stderr.slice(-2000));
   process.exitCode = 1;
 } finally {
+  releasePause.resolve();
   releaseReply.resolve();
   for (const waiter of pending.values()) clearTimeout(waiter.timer);
   if (adapter) await adapter.stop();

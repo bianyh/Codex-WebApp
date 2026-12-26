@@ -114,6 +114,7 @@ export type PendingRequest = {
 };
 
 export type ThreadSnapshot = {
+  control?: import("./turnControl.js").TurnControl;
   lastTurnStatus?: ThreadStatus;
   thread: ThreadSummary;
   historyDetail?: "summary";

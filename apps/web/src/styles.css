@@ -774,3 +774,41 @@ html[data-theme="light"] .agent-history .diff-preview { color: #236742; }
 @media (max-width: 720px) {
   .reply-fold-toggle, .message-nav-controls .reply-bulk-toggle { min-height: 42px; }
 }
+
+/* The running-task controls stay separate from the send/steer action. */
+.composer-wrap > .approval-bar {
+  position: relative; inset: auto; pointer-events: auto; margin-bottom: 6px;
+  max-height: 42dvh; overflow-y: auto;
+}
+.task-bar, .task-actions, .task-inline, .task-bar button, .task-inline button {
+  display: flex; align-items: center; gap: 5px;
+}
+.task-bar { padding: 5px 9px; border-bottom: 1px solid var(--line); background: var(--panel-2); flex-wrap: wrap; }
+.task-actions { margin-left: auto; }
+.task-bar button, .task-inline button {
+  border: 1px solid transparent; border-radius: 7px; padding: 4px 7px; min-height: 28px;
+  background: transparent; color: var(--soft); font-size: 12px; white-space: nowrap;
+}
+.task-inline button { color: var(--muted); font-size: 11px; }
+.task-bar button:hover:not(:disabled), .task-inline button:hover:not(:disabled) { border-color: var(--line); background: var(--panel); }
+.task-bar .task-enqueue { color: var(--blue); border-color: var(--line); background: var(--panel); }
+.composer .task-auto[aria-pressed=true] { color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); }
+.task-status { font-size: 12px; color: var(--orange); }
+.main-column:has(.task-bar) > .timeline { padding-bottom: 210px; }
+.main-column:has(.task-bar) > .message-nav-controls { bottom: 198px; }
+.main-column:has(.task-bar) > .jump-button { bottom: 201px; }
+@media (max-width: 1120px) {
+  .composer-hints:has(.queue-count-button) .task-inline button span { display: none; }
+  .task-inline button span { display: inline; }
+  .task-inline button { padding: 6px; }
+}
+@media (max-width: 359px) {
+  .task-inline button span { display: none; }
+}
+@media (max-width: 720px) {
+  .task-bar { padding: 3px 6px; }
+  .task-bar button { padding: 5px 6px; min-height: 36px; }
+  .task-bar:has(.task-status) .task-auto span { display: none; }
+  .task-status { font-size: 11px; }
+  .task-actions { gap: 2px; }
+}

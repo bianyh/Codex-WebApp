@@ -22,22 +22,30 @@ const child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], {stdio
 const send = message => console.log(JSON.stringify(message));
 const threadId = profile + "-thread";
 let count = 0;
+let last;
 const save = () => writeFileSync(profile, JSON.stringify([process.pid,child.pid,count]));
 save();
 const event = (method, params, id) => send({method, id, params:{threadId, turnId:"turn"+count,...params}});
 for await (const line of createInterface({input:process.stdin})) {
-  const { id, method } = JSON.parse(line);
+  const { id, method, params } = JSON.parse(line);
   if (method === "initialized") continue;
   if (!method && id===91) { event("turn/completed",{turn:{id:"turn"+count,status:"completed"}}); continue; }
   let result = {};
   if (method === "initialize") result = {userAgent:"codex/0.177.4"};
   if (method === "account/read") result = {account:{type:"chatgpt"}};
-  if (method.startsWith("thread/")) result = {thread:{id:threadId,status:"idle",turns:[]}};
+  if (method.startsWith("thread/")) result = {thread:{id:threadId,status:"idle",turns:last ? [last] : []}};
   if (method === "turn/start") {
     count++; save();
     result = {turn:{id:"turn"+count}};
     event("turn/started",result);
     if(count===1) event("item/commandExecution/requestApproval",{command:"pwd"},91);
+  }
+  if (method === "turn/steer" && params.input[0].text === "drop network") {
+    const error = {message:"stream disconnected before completion: error sending request"};
+    last = {id:"turn"+count, status:"failed", error, items:[]};
+    event("error", {error,willRetry:false});
+    event("turn/completed", {turn:last});
+    event("turn/completed", {turn:last});
   }
   if (method === "turn/interrupt") event("turn/interrupted",{});
   send({id,result});
@@ -167,6 +175,38 @@ it.skipIf(process.platform !== "linux" && process.platform !== "win32")("reattac
     expect((await pids("official"))[2]).toBe(1);
     send("interrupt_turn","api-thread");
     await eventually(health,data=>data.activeThreads===0);
+    const auto = "threads/api-thread/control";
+    await api(auto, { action:"auto", enabled:true });
+    send("start_turn","api-thread",{text:"network fixture"});
+    await eventually(health,data=>data.activeThreads===1);
+    send("queue_turn","api-thread",{text:"wait until success"});
+    await eventually(health,data=>data.queuedTurns===1);
+    send("steer_turn","api-thread",{turnId:"turn3",text:"drop network"});
+    const state = async () => (await api("threads/api-thread")).control;
+    await eventually(state, result=>result.phase==="retrying" && result.attempts===0);
+    socket.terminate();
+    await stop(web,"SIGKILL");
+    web = run("index");
+    await eventually(health,data=>data.runtimeConnected);
+    await eventually(state, result=>result.phase==="running" && result.turnId==="turn4" && result.attempts===1);
+    expect((await health()).queuedTurns).toBe(1);
+    expect((await pids("api"))[2]).toBe(4);
+    await connect();
+    send("subscribe_thread","api-thread");
+    send("steer_turn","api-thread",{turnId:"turn4",text:"drop network"});
+    const failedAgain = await eventually(state, result=>result.phase==="retrying" && result.attempts===1);
+    expect(failedAgain.retryAt).toBeGreaterThan(Date.now()+5000);
+    await api(auto, { action:"auto", enabled:false });
+    expect((await state()).phase).toBe("network");
+    await api(auto, { action:"continue", turnId:"turn4" });
+    await eventually(health,data=>data.activeThreads===1);
+    send("interrupt_turn","api-thread",{turnId:"turn5"});
+    await eventually(state, result=>result.phase==="blocked");
+    expect((await health()).queuedTurns).toBe(1);
+    await api(auto, { action:"next", turnId:"turn5" });
+    await eventually(health,data=>data.activeThreads===1 && data.queuedTurns===0);
+    expect((await pids("api"))[2]).toBe(6);
+    expect((await pids("official"))[2]).toBe(1);
   } finally {
     socket?.terminate();
     await stop(web,"SIGKILL");

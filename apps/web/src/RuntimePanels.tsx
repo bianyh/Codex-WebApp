@@ -41,7 +41,7 @@ export function QueuePanel({ threadId, queue, api, onUpdate }: { threadId?: stri
   };
   const move = (index: number, direction: -1 | 1) => { const ids = queue.map((entry) => entry.id); const target = index + direction; [ids[index], ids[target]] = [ids[target]!, ids[index]!]; void mutate({ action: "reorder", ids }); };
   return <section className="runtime-panel" aria-label="排队指令">
-    <h4>排队指令 · {queue.length}</h4><p className="muted">这是本控制台的内存队列，任务结束后依次发送。不包含其他 CLI 窗口的原生队列，服务重启不会保留。</p>
+    <h4>排队指令 · {queue.length}</h4><p className="muted">当前任务成功完成后按顺序执行。暂停、失败或手动停止会保留队列。关闭页面不影响执行，重启 Codex 运行服务会清空队列。</p>
     {!queue.length && <p className="empty-context">没有待发送指令</p>}
     {queue.map((entry, index) => <article className="queue-entry" key={entry.id}>
       <div className="usage-row"><strong>#{index + 1}</strong><small>{entry.model ?? "沿用模型"}{entry.mode ? ` · ${entry.mode}` : ""}{entry.effort ? ` · ${entry.effort}` : ""}{entry.serviceTier ? ` · ${entry.serviceTier}` : ""}</small></div>

@@ -1,3 +1,4 @@
+import { TaskControls, taskHeld } from "./TaskControls";
 import { Subagents } from "./Subagents";
 import { MessageNavigation, useMessageNavigation } from "./MessageNavigation";
 import { hasLongBody, isFinalAgentMessage, PAGE_SIZE, pageAround, recentReplyStart, replyPreview } from "./replyPreview";
@@ -1398,7 +1399,8 @@ function App() {
     clearAttachments();
     setEditingLastMessage({ itemId: item.id, originalText: text });
     setInput(text);
-    requestAnimationFrame(() => { composerRef.current?.focus(); composerRef.current?.setSelectionRange(text.length, text.length); });
+    composerRef.current?.focus();
+    composerRef.current?.setSelectionRange(text.length, text.length);
   }, [snapshot?.thread.status, clearAttachments]);
 
   useEffect(() => {
@@ -1584,6 +1586,9 @@ function App() {
             setActiveTurnId(activity.activeTurnId ?? null);
             setSnapshot((current) => current ? { ...current, thread: { ...current.thread, ...activity } } : current);
           }
+        } else if (event.type === "turn_control" && event.threadId === selected) {
+          setSnapshot(current => current && current.thread.id === event.threadId
+            ? { ...current, control: event.control as Snapshot["control"] } : current);
         } else if (event.type === "turn_queued") {
           if (event.threadId === selected && typeof event.queuedId === "string" && typeof event.text === "string") {
             setQueuedTurns((items) => items.some((item) => item.id === event.queuedId) ? items : [...items, { id: event.queuedId as string, text: event.text as string, attachments: [] }]);
@@ -2019,8 +2024,14 @@ function App() {
     : attachments.length >= 8 ? "每条消息最多添加 8 个附件"
     : undefined;
   const attachmentDrop = useFileDrop((files) => void uploadFiles(files), setError, attachmentDropBlocked);
-  const send = async () => {
+  const held = taskHeld(snapshot?.control);
+  const send = async (enqueue = false) => {
     const text = composerDraft.read().trim();
+    if (enqueue && !text && !attachments.length) {
+      composerRef.current?.focus();
+      setError("请先输入要在当前任务完成后执行的指令");
+      return;
+    }
     if (
       (!text && attachments.length === 0) ||
       activeUpload.current ||
@@ -2030,7 +2041,7 @@ function App() {
       wsRef.current.readyState !== WebSocket.OPEN
     )
       return;
-    if (isTurnActiveStatus(snapshot?.thread.status) && snapshot?.thread.activitySource !== "external" && !activeTurnId) {
+    if (!enqueue && isTurnActiveStatus(snapshot?.thread.status) && snapshot?.thread.activitySource !== "external" && !activeTurnId) {
       setError("当前 Turn 尚未报告 ID，请稍候再试");
       return;
     }
@@ -2045,6 +2056,7 @@ function App() {
     const outgoingAttachments = attachments.map(({ previewUrl: _previewUrl, ...attachment }) => attachment);
     const actionType = editingLastMessage
       ? "retry_last_turn"
+      : enqueue || held ? "queue_turn"
       : isTurnActiveStatus(snapshot?.thread.status)
         ? snapshot?.thread.status !== "running" || snapshot?.thread.activitySource === "external"
           ? "queue_turn"
@@ -2160,6 +2172,18 @@ function App() {
       }),
     );
   };
+  const managed = snapshot?.thread.activitySource !== "external";
+  const taskControls = snapshot && selected === snapshot.thread.id && !selectedArchived && managed &&
+    <TaskControls key={selected} state={snapshot.control} running={turnIsActive}
+      activeId={activeTurnId ?? undefined} queued={queuedTurns.length}
+      onQueue={snapshot.thread.status === "running" && !editingLastMessage ? () => void send(true) : undefined}
+      onError={setError} command={async body => {
+        const control = await api<Snapshot["control"]>("/api/threads/" + encodeURIComponent(selected) + "/control", {
+          method: "POST", body: JSON.stringify(body),
+        });
+        setSnapshot(current => current?.thread.id === selected && current.control === snapshot.control
+          ? { ...current, control: control ?? undefined } : current);
+      }} />;
   if (authenticated === null)
     return (
       <div className="loading-screen">
@@ -2313,11 +2337,12 @@ function App() {
             branchDisabledReason={turnIsActive || snapshot.compaction === "running" || queuedTurns.length ? "请先结束当前任务并处理排队指令，再创建分支" : selectedArchived ? "请先恢复归档线程" : undefined}
           />
         </MermaidTheme>}
-        {requests[0] && (
-          <ApprovalBar key={requests[0].id} request={requests[0]} onRespond={respond} />
-        )}
         <div className="composer-wrap">
+          {requests[0] && (
+            <ApprovalBar key={requests[0].id} request={requests[0]} onRespond={respond} />
+          )}
           <div className="composer" {...attachmentDrop.handlers}>
+            {(turnIsActive || held) && taskControls}
             {attachmentDrop.dragging && <FileDropHint message={attachmentDropBlocked ?? "松开以上传为对话附件"} />}
             {editingLastMessage && (
               <div className="composer-edit-banner">
@@ -2364,10 +2389,11 @@ function App() {
               placeholder={
                 editingLastMessage
                   ? "编辑最近一次消息并重新发送…"
+                  : held ? "输入后续指令，发送后加入队列…"
                   : snapshot?.thread.status === "running" && snapshot.thread.activitySource === "external"
                     ? "另一个 Codex 窗口正在运行，发送后会自动排队…"
                     : isTurnActiveStatus(snapshot?.thread.status)
-                    ? "追加指令，指导 Codex 继续工作…"
+                    ? "发送可立即引导，点「完成后执行」可排队…"
                   : "描述你想让 Codex 完成的工作…"
               }
               rows={1}
@@ -2416,6 +2442,7 @@ function App() {
                   disabled={!selected || Boolean(editingLastMessage)}
                   onChange={(value) => { if (selected) setExecutionSettings((current) => ({ ...current, [selected]: value })); }}
                 />
+                {!turnIsActive && !held && taskControls}
                 {queuedTurns.length > 0 && <button className="queue-count-button" onClick={() => { setContextTab("queue"); setRightSidebarCollapsed(false); setContextOpen(true); }}>{queuedTurns.length} 条指令排队中</button>}
                 <span className="composer-shortcut">⌘ Enter 发送</span>
               </div>

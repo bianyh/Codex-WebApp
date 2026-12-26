@@ -269,6 +269,14 @@ Goal 状态独立于 Turn。daemon 的认证 `GET/PATCH/DELETE /api/threads/:thr
 
 排队指令保存完整附件和下一轮执行设置。队列编辑/删除/排序与 drain、Turn 发送共用每线程串行锁，排序验证全部 ID 严格匹配，已发出的指令不能修改。此队列只属于本 daemon，明确不代表其他 CLI 的原生队列。归档、分支与压缩有活动检查；打开归档记录不恢复它，恢复是独立操作。上下文压缩占用健康接口的 `turnOperations`，防止空闲部署重启打断它。
 
+#### 运行中的任务与后续指令
+
+运行中按发送立即引导当前轮次，点「完成后执行」将草稿发送为 `queue_turn`。暂停或等待恢复时发送的内容也会排队。对于 WebApp 管理的任务，只有当前轮次成功完成或用户选择「下一条」后才会按序执行。停止、审批中、网络中断和其他失败都不会越过当前任务。队列由本机运行服务保留，关闭浏览器或仅重启 Web 不会清空队列。重启整个运行服务会丢失未发送的队列。
+
+通过已鉴权的 `POST /api/threads/:threadId/control` 控制本机托管的轮次。操作包括 `auto`（带 `enabled`）和 `pause`、`continue`、`cancel`、`next`（带 `turnId`）。状态随快照和 `turn_control` 通知同步。当前 app-server 没有冻结与解冻单个轮次的协议，暂停使用 `turn/interrupt` 并等待确认。继续时核对会话归属、最新轮次、审批和运行状态，再用 `turn/start` 在同会话发起一轮核对进度与续接的请求。原来的命令和模型流可能已终止，续接会产生新的模型用量。
+
+自动恢复按会话选择，默认关闭。只处理 Codex 内置重试结束后明确报告为网络失败的轮次。Web 服务按 5、10、20、40、80、160 秒退避，之后间隔 300 秒持续重试。手动暂停或停止、正常完成、配额与鉴权错误不会触发自动续接。在数据目录的 `turn-controls.json` 原子保存开关、轮次标识和恢复进度，重连后按本机运行服务的活动轮次及历史核对状态。每个线程的恢复与指令派发共用串行锁，旧轮次的重复通知不能再次触发恢复。
+
 会话权限通过已鉴权的 `PATCH /api/threads/:threadId/permissions` 修改。只接受 `sandbox` 和 `approvalPolicy` 的有效枚举，未选字段保持不变。daemon 在该线程的操作锁内通过所属账号发送 `thread/settings/update`。沙箱使用 Codex 内置的 `:read-only`、`:workspace` 和 `:danger-full-access`，以便恢复会话时沿用设置。RPC 返回空对象后，必须核对 `thread/settings/updated` 的实际结果。权限变化作用于会话的后续轮次，含已排队的指令。不会替用户处理待审批项，不强制关闭外部写入者，不改变文件面板、独立命令窗口或其他会话的权限。
 
 实际运行设置来自 resume/start 响应、`thread/settings/updated` 与 `model/rerouted`；下一轮选择与运行模型分开展示。累计 token 和 `last` token / `modelContextWindow` 分开计算，缺数据不估造容量。MCP/Skills/已安装插件/Hooks 与账户配额使用只读 RPC 和字段白名单，排除凭据、账户 ID、原始命令与原始配置。MCP 状态翻页完整读取；不执行 OAuth、远程插件安装或账户配置修改。
