@@ -1,3 +1,4 @@
+import { effectiveSettings } from "./turnSettings";
 import { useEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, PencilLine, RefreshCw, Trash2 } from "lucide-react";
 import type { ExecutionSettings, ModelOption, QueueEntry, RuntimeInventory, Snapshot } from "./types";
@@ -63,6 +64,7 @@ export function UsagePanel({ snapshot, queueLength, api }: { snapshot: Snapshot 
   const [error, setError] = useState("");
   const [requested, setRequested] = useState(false);
   useEffect(() => { setError(""); setRequested(false); }, [snapshot?.thread.id]);
+  const settings = effectiveSettings(snapshot);
   const usage = snapshot?.tokenUsage;
   const last = usage?.last;
   const pressure = usage?.modelContextWindow && last?.total !== undefined ? last.total / usage.modelContextWindow : undefined;
@@ -87,7 +89,7 @@ export function UsagePanel({ snapshot, queueLength, api }: { snapshot: Snapshot 
     <p className="muted">{snapshot?.compaction === "running" || (requested && !snapshot?.compaction) ? "正在压缩…" : snapshot?.compaction === "completed" ? "上下文压缩完成" : snapshot?.compaction === "failed" ? "上下文压缩失败，可重试" : "仅空闲、由控制台持有且无排队指令的线程可操作。"}</p>
     {error && <p role="alert" className="file-error">{error}</p>}
     <h4>当前运行设置</h4>
-    {([ ["模型", snapshot?.thread.runtimeSettings?.model ?? snapshot?.thread.model], ["提供商", snapshot?.thread.runtimeSettings?.modelProvider], ["推理", snapshot?.thread.runtimeSettings?.effort], ["速度", snapshot?.thread.runtimeSettings?.serviceTier], ["模式", snapshot?.thread.runtimeSettings?.mode], ["审批", snapshot?.thread.runtimeSettings?.approvalPolicy], ["沙箱", snapshot?.thread.runtimeSettings?.sandbox] ] as const).map(([label, value]) => <div className="usage-row" key={label}><span>{label}</span><strong>{value ?? "未提供"}</strong></div>)}
+    {([ ["模型", settings.model], ["提供商", snapshot?.thread.runtimeSettings?.modelProvider], ["推理", settings.effort], ["速度", settings.serviceTier], ["模式", snapshot?.thread.runtimeSettings?.mode], ["审批", snapshot?.thread.runtimeSettings?.approvalPolicy], ["沙箱", snapshot?.thread.runtimeSettings?.sandbox] ] as const).map(([label, value]) => <div className="usage-row" key={label}><span>{label}</span><strong>{value ?? "未提供"}</strong></div>)}
     {snapshot?.thread.runtimeSettings?.reroutedFrom && <p className="muted">模型已从 {snapshot.thread.runtimeSettings.reroutedFrom} 路由到 {snapshot.thread.runtimeSettings.model}：{snapshot.thread.runtimeSettings.rerouteReason}</p>}
   </section>;
 }

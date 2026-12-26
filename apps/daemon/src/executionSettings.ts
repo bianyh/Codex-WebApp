@@ -13,6 +13,14 @@ export const executionSettingsSchema = z.object({
   serviceTier: z.string().trim().min(1).max(80).optional(),
   mode: z.enum(["default", "plan"]).optional(),
 });
+export const liveSettingsSchema = executionSettingsSchema.pick({ model: true, effort: true }).extend({
+  serviceTier: z.enum(["priority", "fast", "default"]).optional(),
+}).strict();
+export const liveUpdateSchema = z.object({
+  turnId: z.string().min(1),
+  changes: liveSettingsSchema.refine(value => Boolean(value.model || value.effort || value.serviceTier)),
+}).strict();
+export type LiveSettings = z.infer<typeof liveSettingsSchema>;
 export function executionParams(settings: ExecutionSettings, effectiveModel?: string): Record<string, unknown> {
   const input = executionSettingsSchema.parse(settings);
   const model = input.model ?? effectiveModel;

@@ -3,6 +3,7 @@ import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { record } from "./runtimeMapping.js";
+import { liveSettingsSchema } from "./executionSettings.js";
 import type { CodexProfile } from "./types.js";
 
 const control = z.object({
@@ -10,6 +11,7 @@ const control = z.object({
   auto: z.boolean(),
   phase: z.enum(["idle", "running", "pausing", "stopping", "paused", "network", "retrying", "blocked"]),
   turnId: z.string().optional(),
+  overrides: liveSettingsSchema.optional(),
   attempts: z.number().int().nonnegative(),
   retryAt: z.number().optional(),
 });

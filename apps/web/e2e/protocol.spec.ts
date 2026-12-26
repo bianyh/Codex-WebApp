@@ -140,6 +140,7 @@ test("current plan, nested token usage and structured file changes render safely
     event("item/completed", { item: { type: "fileChange", id: "file", status: "completed", changes: [{ path: "/tmp/test.ts", kind: { type: "update", move_path: null }, diff: "test diff" }] } });
   });
   await resend(page);
+  await page.locator(".context-desktop").getByRole("button", { name: "Plan", exact: true }).click();
   await expect(page.locator(".context-desktop .plan-step")).toContainText("Inspect protocol");
   await expect(page.locator(".context-desktop .step-check")).toHaveClass(/completed/);
   await page.locator(".context-desktop").getByRole("button", { name: "Usage", exact: true }).click();

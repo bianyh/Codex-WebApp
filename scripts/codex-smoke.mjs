@@ -41,6 +41,11 @@ const survivorText = "Continue across Web crash " + randomUUID();
 const releaseReply = Promise.withResolvers();
 const networkText = "network test " + randomUUID();
 let interruptNetwork = false;
+const liveText = "live settings " + randomUUID();
+const questionMarker = "side question " + randomUUID();
+const stepGates = [Promise.withResolvers(), Promise.withResolvers()];
+const primaryCalls = [];
+const samples = [];
 const pauseText = "Wait to be paused " + randomUUID();
 const releasePause = Promise.withResolvers();
 let pauseSeen = false;
@@ -57,6 +62,15 @@ const provider = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk;
   lastProviderBody = body;
+  let toolStep = 0;
+  if (body.includes(questionMarker)) samples.push(body);
+  else if (body.includes(liveText)) {
+    const index = primaryCalls.push(JSON.parse(body)) - 1;
+    if (stepGates[index]) {
+      toolStep = index + 1;
+      await stepGates[index].promise;
+    }
+  }
   if (!pauseSeen && body.includes(pauseText)) {
     pauseSeen = true;
     await releasePause.promise;
@@ -76,6 +90,15 @@ const provider = createServer(async (request, response) => {
   response.writeHead(200, { "content-type": "text/event-stream" });
   const event = (type, body) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...body })}\n\n`);
   event("response.created", { response: { id, status: "in_progress", output: [] } });
+  if (toolStep) {
+    const item = { id: "fc_" + requests, type: "function_call", name: "update_plan", call_id: "call_" + requests,
+      arguments: JSON.stringify({ plan: [{ step: "progress-marker-" + toolStep, status: "in_progress" }] }) };
+    event("response.output_item.added", { output_index: 0, item });
+    event("response.output_item.done", { output_index: 0, item });
+    event("response.completed", { response: { id, status: "completed", output: [item] } });
+    response.end();
+    return;
+  }
   if (interruptNetwork && body.includes(networkText)) {
     response.end();
     return;
@@ -415,7 +438,7 @@ requires_openai_auth = false
     const started = controlEvents.filter(event => event.event?.method === "turn/started");
     return started.length === 3 && started.at(-1).event.params.turn.id;
   }, "turn to pause");
-  controlSend({ type: "queue_turn", text: "After continuation" });
+  await http(queueUrl, "POST", { text: "After continuation" });
   await until(async () => (await http(queueUrl)).length === 1, "queue behind pause");
   await http(controls, "POST", { action: "pause", turnId: pausedTurn });
   await until(() => controlEvents.some(event => event.type === "turn_control" && event.control.phase === "paused"), "pause confirmed");
@@ -445,6 +468,48 @@ requires_openai_auth = false
   assert.equal(controlEvents.filter(event => event.event?.method === "turn/completed").at(-1).event.params.turn.status, "completed");
   await http(controls, "POST", { action: "auto", enabled: false });
   console.log("Automatic continuation after native retries and terminal stream failure: passed");
+  const liveThread = await http("/api/threads", "POST", { cwd: root, model: "gpt-6.3-astra", approvalPolicy: "never", sandbox: "read-only" });
+  const liveId = liveThread.thread.id;
+  const liveUrl = "/api/threads/" + liveId;
+  const askUrl = liveUrl + "/side-chat";
+  const settingsUrl = liveUrl + "/turn-settings";
+  assert.equal((await fetch(base + askUrl)).status, 401);
+  assert.equal((await fetch(base + settingsUrl, { method: "PATCH", body: "{}" })).status, 401);
+  controlSocket.send(JSON.stringify({ threadId: liveId, type: "start_turn", text: liveText, effort: "medium" }));
+  await until(() => primaryCalls.length === 1, "first model request");
+  const liveTurn = (await http(liveUrl)).thread.activeTurnId;
+  assert.ok(liveTurn);
+  const side1 = await http(askUrl, "POST", { question: questionMarker + " first" });
+  assert.equal(side1.messages[0].sourceTurnId, liveTurn);
+  assert.ok(samples[0].includes(liveText));
+  assert.equal((await http(liveUrl)).thread.activeTurnId, liveTurn);
+  await assert.rejects(http(settingsUrl, "PATCH", { turnId: "stale", changes: { effort: "high" } }));
+  const changes = { model: "gpt-6.2-sol", effort: "high", serviceTier: "priority" };
+  await http(settingsUrl, "PATCH", { turnId: liveTurn, changes });
+  assert.deepEqual((await http(liveUrl)).control.overrides, changes);
+  stepGates[0].resolve();
+  await until(() => primaryCalls.length === 2, "step after live settings");
+  assert.equal(primaryCalls[1].model, changes.model);
+  assert.equal(primaryCalls[1].reasoning.effort, "high");
+  assert.equal(primaryCalls[1].service_tier, "priority");
+  const side2 = await http(askUrl, "POST", { question: questionMarker + " second" });
+  assert.equal(side2.messages.length, 2);
+  assert.ok(samples[1].includes(side1.messages[0].answer) && samples[1].includes("progress-marker-1"));
+  assert.ok(!JSON.stringify(primaryCalls).includes(questionMarker));
+  assert.deepEqual((await http(askUrl)).messages, side2.messages);
+  await http(askUrl, "DELETE", {});
+  assert.equal((await http(askUrl)).messages.length, 0);
+  await http(settingsUrl, "PATCH", { turnId: liveTurn, changes: { serviceTier: "default", effort: "low" } });
+  stepGates[1].resolve();
+  await until(() => primaryCalls.length === 3, "step after disabling Fast");
+  assert.equal(primaryCalls[2].reasoning.effort, "low");
+  assert.equal(primaryCalls[2].service_tier, undefined);
+  await until(async () => !(await http(liveUrl)).thread.activeTurnId, "live turn completion");
+  const finished = await http(liveUrl);
+  assert.equal(finished.items.filter(item => item.kind === "user").length, 1);
+  assert.ok(!finished.control?.overrides);
+  assert.equal(finished.thread.runtimeSettings.model, "gpt-6.3-astra");
+  console.log("Live turn settings, two isolated samples and fresh in-progress context: passed");
   await http(`/api/threads/${controlId}/name`, "PATCH", { name: "Native capability smoke" });
   const page = await http("/api/threads?page=true&search=Native%20capability");
   assert.ok(page.threads.some((entry) => entry.id === controlId));
@@ -558,6 +623,7 @@ requires_openai_auth = false
   if (stderr) console.error(stderr.slice(-2000));
   process.exitCode = 1;
 } finally {
+  for (const gate of stepGates) gate.resolve();
   releasePause.resolve();
   releaseReply.resolve();
   for (const waiter of pending.values()) clearTimeout(waiter.timer);

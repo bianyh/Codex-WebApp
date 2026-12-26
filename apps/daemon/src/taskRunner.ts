@@ -1,5 +1,6 @@
 import type { CodexProfiles } from "./codexProfiles.js";
 import type { CodexProfile, ConsoleEvent } from "./types.js";
+import type { LiveSettings } from "./executionSettings.js";
 import { record } from "./runtimeMapping.js";
 import { continuationText, finish, idle, isNetworkFailure, retry, setAuto, TurnControls, type TurnControl } from "./turnControl.js";
 
@@ -53,6 +54,18 @@ export class TaskRunner {
     if (enabled) await this.watch(id);
   }
 
+  async updateSettings(id: string, turnId: string, changes: LiveSettings) {
+    const state = this.state(id);
+    const server = this.options.codex.forThread(id);
+    if (this.options.unavailable(id) || !server.ownsTurn(id, turnId) ||
+        !["running", "idle"].includes(state.phase) || (state.turnId && state.turnId !== turnId))
+      throw new Error("当前轮次已变化或不受控制台管理，请检查运行状态");
+    await server.updateTurnSettings(id, turnId, changes);
+    if (!server.ownsTurn(id, turnId)) throw new Error("该轮已结束，设置不会应用于下一轮");
+    this.live.set(id, turnId);
+    await this.controls.save(id, { ...state, phase: "running", turnId, overrides: { ...state.overrides, ...changes } });
+  }
+
   async interrupt(id: string, turnId: string, pause: boolean) {
     const server = this.options.codex.forThread(id);
     if (!server.ownsTurn(id, turnId)) throw new Error("当前任务已改变，请刷新后重试");
@@ -89,7 +102,7 @@ export class TaskRunner {
       if (state && ["running", "pausing", "stopping"].includes(state.phase)) this.reconcile(id, state);
       return;
     }
-    if (!id || !["turn/started", "turn/completed", "turn/interrupted", "error"].includes(method)) return;
+    if (!id || !["turn/started", "turn/completed", "turn/interrupted", "error", "model/rerouted"].includes(method)) return;
     const turn = record(event.turn);
     const turnId = typeof event.turnId === "string" ? event.turnId : turn.id;
     if (typeof turnId !== "string" || !turnId || (method === "error" && event.willRetry === true)) return;
@@ -104,6 +117,11 @@ export class TaskRunner {
         return;
       }
       if (this.live.get(id) !== turnId) return;
+      if (method === "model/rerouted") {
+        if (state.overrides?.model && typeof event.toModel === "string")
+          await this.controls.save(id, { ...state, overrides: { ...state.overrides, model: event.toModel } });
+        return;
+      }
       if (method === "error") {
         this.errors.set(id, { turnId, error: event.error });
         return;

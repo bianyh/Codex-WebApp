@@ -1,3 +1,5 @@
+import { effectiveSettings } from "./turnSettings";
+import { SideChat } from "./SideChat";
 import { TaskControls, taskHeld } from "./TaskControls";
 import { Subagents } from "./Subagents";
 import { MessageNavigation, useMessageNavigation } from "./MessageNavigation";
@@ -1135,6 +1137,8 @@ function ContextPanel({
   onCollapse,
   queue,
   onQueueUpdate,
+  taskControls,
+  sideChat,
   active,
 }: {
   snapshot: Snapshot | null;
@@ -1146,6 +1150,8 @@ function ContextPanel({
   onCollapse?: () => void;
   queue: QueueEntry[];
   onQueueUpdate: (queue: QueueEntry[]) => void;
+  taskControls: React.ReactNode;
+  sideChat: React.ReactNode;
   active: boolean;
 }) {
   return (
@@ -1162,13 +1168,15 @@ function ContextPanel({
       </div>
       <div className="context-tabs">
         {([
+          ["task", "任务", SlidersHorizontal],
+          ["ask", "旁问", MessageSquare],
+          ["queue", "队列", ListChecks],
           ["goal", "Goal", Target],
           ["plan", "Plan", ListChecks],
           ["diff", "Diff", GitBranch],
           ["files", "Files", Folder],
           ["terminal", "命令", Terminal],
           ["usage", "Usage", Activity],
-          ["queue", "队列", ListChecks],
           ["status", "状态", Cpu],
         ] as const).map(([key, label, Icon]) => (
           <button
@@ -1178,12 +1186,15 @@ function ContextPanel({
           >
             <Icon size={14} />
             {label as string}
+            {key === "queue" && queue.length > 0 && <span aria-hidden="true" className="tab-count">{queue.length}</span>}
           </button>
         ))}
       </div>
       <div
         className={`context-content ${tab === "files" ? "files-context" : ""} ${tab === "terminal" ? "terminal-context" : ""}`}
       >
+        <div hidden={tab !== "task"}>{taskControls || <div className="empty-context">请打开未归档的会话</div>}</div>
+        {sideChat}
         {tab === "goal" && <GoalPanel threadId={snapshot?.thread.id} controls={goalControls} />}
         {tab === "plan" && (
           <div className="context-block">
@@ -1296,7 +1307,7 @@ function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [desktopLayout, setDesktopLayout] = useState(() => window.matchMedia("(min-width: 1121px)").matches);
-  const [contextTab, setContextTab] = useState("plan");
+  const [contextTab, setContextTab] = useState("task");
   const [leftSidebarCollapsed, setLeftSidebarCollapsed] = useState(() => storedBoolean("codex-console-left-sidebar-collapsed"));
   const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(() => storedBoolean("codex-console-right-sidebar-collapsed"));
   const [connection, setConnection] = useState("connecting");
@@ -1586,6 +1597,8 @@ function App() {
             setActiveTurnId(activity.activeTurnId ?? null);
             setSnapshot((current) => current ? { ...current, thread: { ...current.thread, ...activity } } : current);
           }
+        } else if (event.type === "turn_reload_required" && event.threadId === selected) {
+          setSnapshot(current => current && current.thread.id === event.threadId ? { ...current, needsSwitchReload: true } : current);
         } else if (event.type === "turn_control" && event.threadId === selected) {
           setSnapshot(current => current && current.thread.id === event.threadId
             ? { ...current, control: event.control as Snapshot["control"] } : current);
@@ -2173,17 +2186,32 @@ function App() {
     );
   };
   const managed = snapshot?.thread.activitySource !== "external";
-  const taskControls = snapshot && selected === snapshot.thread.id && !selectedArchived && managed &&
-    <TaskControls key={selected} state={snapshot.control} running={turnIsActive}
-      activeId={activeTurnId ?? undefined} queued={queuedTurns.length}
-      onQueue={snapshot.thread.status === "running" && !editingLastMessage ? () => void send(true) : undefined}
-      onError={setError} command={async body => {
-        const control = await api<Snapshot["control"]>("/api/threads/" + encodeURIComponent(selected) + "/control", {
-          method: "POST", body: JSON.stringify(body),
+  const currentSettings = effectiveSettings(snapshot);
+  const taskControls = snapshot && selected === snapshot.thread.id && !selectedArchived &&
+    <TaskControls key={selected} snapshot={snapshot} running={turnIsActive} models={activeModels}
+      draft={composerDraft} hasAttachments={!!attachments.length}
+      activeId={activeTurnId ?? undefined} queued={queuedTurns.length} showQueue={() => setContextTab("queue")}
+      onQueue={snapshot.thread.status === "running" && !editingLastMessage && !uploading ? () => void send(true) : undefined}
+      enqueue={async text => {
+        const queue = await api<QueueEntry[]>("/api/threads/" + encodeURIComponent(selected) + "/queue", {
+          method: "POST", body: JSON.stringify({ text, model: selectedModel || undefined, ...executionSettings[selected] }),
+        });
+        if (selectedThreadRef.current === selected) setQueuedTurns(current => current === queuedTurns ? queue : current);
+      }}
+      reload={async () => {
+        await api("/api/threads/" + encodeURIComponent(selected) + "/reload-switching", { method: "POST", body: "{}" });
+      }}
+      command={async (body, live) => {
+        const control = await api<Snapshot["control"]>("/api/threads/" + encodeURIComponent(selected) + (live ? "/turn-settings" : "/control"), {
+          method: live ? "PATCH" : "POST", body: JSON.stringify(body),
         });
         setSnapshot(current => current?.thread.id === selected && current.control === snapshot.control
           ? { ...current, control: control ?? undefined } : current);
       }} />;
+  const sideChat = snapshot && selected === snapshot.thread.id &&
+    <SideChat key={selected} active={contextTab === "ask" && (desktopLayout ? !rightSidebarCollapsed : contextOpen)}
+      threadId={selected} disabled={!managed || selectedArchived} api={api}
+      render={text => <MermaidTheme value={theme}><MessageMarkdown text={text} cwd={snapshot.thread.cwd} onOpenFile={setPreviewEntry} /></MermaidTheme>} />;
   if (authenticated === null)
     return (
       <div className="loading-screen">
@@ -2303,8 +2331,8 @@ function App() {
                 canEditLastMessage={false} editUnavailableReason="" onOpenFile={onOpenFile} />
             </MermaidTheme>} />}
           <span className="meta-divider" />
-          <span title="Codex 当前运行模型">{snapshot?.thread.runtimeSettings?.model ?? snapshot?.thread.model ?? currentModelLabel}</span>
-          {snapshot?.thread.runtimeSettings?.effort && <span>{snapshot.thread.runtimeSettings.effort}</span>}
+          <span title="Codex 当前运行模型">{currentSettings.model ?? currentModelLabel}</span>
+          {currentSettings.effort && <span>{currentSettings.effort}</span>}
           {snapshot?.thread.runtimeSettings?.mode && <span>{snapshot.thread.runtimeSettings.mode}</span>}
           <span className="meta-divider" />
           <span className="cwd-label">
@@ -2342,7 +2370,6 @@ function App() {
             <ApprovalBar key={requests[0].id} request={requests[0]} onRespond={respond} />
           )}
           <div className="composer" {...attachmentDrop.handlers}>
-            {(turnIsActive || held) && taskControls}
             {attachmentDrop.dragging && <FileDropHint message={attachmentDropBlocked ?? "松开以上传为对话附件"} />}
             {editingLastMessage && (
               <div className="composer-edit-banner">
@@ -2393,7 +2420,7 @@ function App() {
                   : snapshot?.thread.status === "running" && snapshot.thread.activitySource === "external"
                     ? "另一个 Codex 窗口正在运行，发送后会自动排队…"
                     : isTurnActiveStatus(snapshot?.thread.status)
-                    ? "发送可立即引导，点「完成后执行」可排队…"
+                    ? "追加指令，即时引导当前任务…"
                   : "描述你想让 Codex 完成的工作…"
               }
               rows={1}
@@ -2442,8 +2469,6 @@ function App() {
                   disabled={!selected || Boolean(editingLastMessage)}
                   onChange={(value) => { if (selected) setExecutionSettings((current) => ({ ...current, [selected]: value })); }}
                 />
-                {!turnIsActive && !held && taskControls}
-                {queuedTurns.length > 0 && <button className="queue-count-button" onClick={() => { setContextTab("queue"); setRightSidebarCollapsed(false); setContextOpen(true); }}>{queuedTurns.length} 条指令排队中</button>}
                 <span className="composer-shortcut">⌘ Enter 发送</span>
               </div>
               <div className="composer-actions">
@@ -2470,6 +2495,7 @@ function App() {
           goalControls={goalControls}
           queue={queuedTurns}
           onQueueUpdate={updateQueue}
+          taskControls={!desktopLayout && taskControls} sideChat={!desktopLayout && sideChat}
           active={!desktopLayout && contextOpen}
           tab={contextTab}
           setTab={setContextTab}
@@ -2483,6 +2509,7 @@ function App() {
           goalControls={goalControls}
           queue={queuedTurns}
           onQueueUpdate={updateQueue}
+          taskControls={desktopLayout && taskControls} sideChat={desktopLayout && sideChat}
           active={desktopLayout && !rightSidebarCollapsed}
           tab={contextTab}
           setTab={setContextTab}

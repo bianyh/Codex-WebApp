@@ -8,7 +8,7 @@ import type { AdapterCapabilities, ConsoleEvent, Goal, ModelOption, PendingReque
 import { config } from "./config.js";
 import { goalFromRaw, goalUpdateSchema, type GoalUpdate } from "./goal.js";
 import { hiddenAgentMessageNotice, inlineImageResult, itemStartedAtFromRaw, mapTokenUsage, runtimeSettingsFromRaw, structuredItem, timestampToIso } from "./runtimeMapping.js";
-import { executionParams, permissionUpdateSchema } from "./executionSettings.js";
+import { executionParams, permissionUpdateSchema, type LiveSettings } from "./executionSettings.js";
 import { permissionsFromRuntime, type PermissionUpdate } from "./permissions.js";
 import { isWindows, resolveCommandForSpawn, terminateProcessTree } from "./platform.js";
 import type { ExecutionSettings, RuntimeSettings } from "./types.js";
@@ -236,6 +236,7 @@ export class CodexProcess {
   private activeTurns = new Map<string, string>();
   private pendingRequests = new Map<string | number, { threadId?: string; request: PendingRequest }>();
   private settings = new Map<string, RuntimeSettings>();
+  private legacySwitching = new Set<string>();
   private readonly historyReads = new Map<string, Promise<{ raw: Record<string, unknown>; summaryOnly?: true }>>();
   private readonly summaryUntil = new Map<string, number>();
   private _version = "unknown";
@@ -313,6 +314,40 @@ export class CodexProcess {
   }
   controlsThread(threadId: string): boolean { return this.loadedThreads.has(threadId); }
   runtimeSettings(threadId: string): RuntimeSettings | undefined { return this.settings.get(threadId); }
+  needsSwitchReload(threadId: string) { return this.legacySwitching.has(threadId); }
+
+  async updateTurnSettings(threadId: string, turnId: string, changes: LiveSettings) {
+    if (!this.ownsTurn(threadId, turnId)) throw new Error("此轮已结束或由其他窗口管理");
+    try {
+      const result = await this.request("turn/settings/update", { threadId, turnId, ...changes }) as { status?: string };
+      if (result?.status !== "applied") throw new Error("Codex 未确认修改，当前轮次可能已经结束");
+      this.legacySwitching.delete(threadId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (message.includes("step_model_switching")) {
+        this.legacySwitching.add(threadId);
+        throw new Error("旧会话尚未启用实时调整，请在任务结束后点击「重新载入会话」。当前任务将继续执行。");
+      }
+      if (message.includes("fallback metadata")) throw new Error("Codex 缺少此模型的能力信息，无法实时调整，请使用下一轮执行设置。");
+      throw error;
+    }
+  }
+
+  // A previously loaded thread cannot acquire the feature by joining it again.
+  // Never unload one automatically, or while it owns work or background tools.
+  async reloadForSwitching(threadId: string) {
+    const idle = () => this.needsSwitchReload(threadId) && this.controlsThread(threadId) &&
+      !this.ownsTurn(threadId) && !this.getPendingRequests(threadId).length;
+    if (!idle()) throw new Error("请等待会话空闲");
+    const terminals = await this.request("thread/backgroundTerminals/list", { threadId, limit: 1 }) as { data: unknown[] };
+    if (terminals.data.length || (await this.getGoal(threadId))?.status === "active" || !idle())
+      throw new Error("请先结束后台终端、活动任务和目标");
+    const result = await this.request("thread/unsubscribe", { threadId }) as { status: string };
+    if (result.status !== "unsubscribed") throw new Error("无法安全释放该会话");
+    this.loadedThreads.delete(threadId);
+    await this.ensureLoaded(threadId);
+    this.legacySwitching.delete(threadId);
+  }
   async updatePermissions(threadId: string, input: PermissionUpdate): Promise<RuntimeSettings> {
     const update = permissionUpdateSchema.parse(input);
     if (!await this.tryTakeControl(threadId)) throw new Error("无法接管会话，请先在其他 Codex 窗口释放该会话");
@@ -471,6 +506,12 @@ export class CodexProcess {
 
   async request(method: string, params?: unknown, timeoutMs = 60000): Promise<unknown> {
     await this.startIfNeeded(method);
+    // Opt in on the session only. A process-wide toggle cannot change
+    // sessions already loaded by app-server and would affect other clients.
+    if (["thread/start", "thread/resume", "thread/fork"].includes(method)) {
+      const thread = params as { config?: object; ephemeral?: boolean };
+      if (!thread?.ephemeral) params = { ...thread, config: { ...thread?.config, "features.step_model_switching": true } };
+    }
     const child = this.child;
     const link = this.link;
     if (!link && !child?.stdin.writable) throw new Error("Codex app-server is unavailable");

@@ -391,7 +391,6 @@ html[data-theme="light"] .runtime-panel { color: #354659; }
 .queue-actions { display: flex; gap: 8px; margin-top: 10px; }
 .queue-actions button, .queue-entry > button { min-height: 36px; min-width: 36px; padding: 6px 10px; border: 1px solid #77839555; border-radius: 5px; background: transparent; color: inherit; }
 .queue-entry textarea { width: 100%; min-height: 100px; padding: 8px; background: transparent; color: inherit; border: 1px solid #77839555; border-radius: 5px; resize: vertical; }
-.queue-count-button { color: #82b5df; background: transparent; border: 0; font-size: 12px; }
 .timeline { scroll-behavior: auto; }
 .timeline-content { display: flow-root; min-height: 100%; }
 .composer-toolbar { height: auto; min-height: 38px; gap: 8px; }
@@ -431,7 +430,6 @@ html[data-theme="light"] .execution-settings-trigger.configured { color: #376397
   .execution-settings-trigger { max-width: 104px; padding-inline: 5px; font-size: 10px; }
   .composer-hints .execution-settings-trigger span { display: inline; }
   .execution-settings-trigger > svg:last-child { display: none; }
-  .queue-count-button { max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 3px; }
   .execution-controls select { min-height: 44px; }
 }
 .tool-image { display: block; max-width: 100%; max-height: 420px; object-fit: contain; margin: 8px 0; }
@@ -780,44 +778,77 @@ html[data-theme="light"] .agent-history .diff-preview { color: #236742; }
   position: relative; inset: auto; pointer-events: auto; margin-bottom: 6px;
   max-height: 42dvh; overflow-y: auto;
 }
-.task-bar, .task-actions, .task-inline, .task-bar button, .task-inline button {
-  display: flex; align-items: center; gap: 5px;
-}
-.task-bar { padding: 5px 9px; border-bottom: 1px solid var(--line); background: var(--panel-2); flex-wrap: wrap; }
-.task-actions { margin-left: auto; }
-.task-bar button, .task-inline button {
-  border: 1px solid transparent; border-radius: 7px; padding: 4px 7px; min-height: 28px;
-  background: transparent; color: var(--soft); font-size: 12px; white-space: nowrap;
-}
-.task-inline button { color: var(--muted); font-size: 11px; }
-.task-bar button:hover:not(:disabled), .task-inline button:hover:not(:disabled) { border-color: var(--line); background: var(--panel); }
-.task-bar .task-enqueue { color: var(--blue); border-color: var(--line); background: var(--panel); }
-.composer .task-auto[aria-pressed=true] { color: var(--green); background: color-mix(in srgb, var(--green) 10%, transparent); }
-.task-status { font-size: 12px; color: var(--orange); }
-.main-column:has(.task-bar) > .timeline { padding-bottom: 210px; }
-.main-column:has(.task-bar) > .message-nav-controls { bottom: 198px; }
-.main-column:has(.task-bar) > .jump-button { bottom: 201px; }
 .composer { container: composer / inline-size; }
-.queue-count-button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @container composer (max-width: 610px) {
   .composer-shortcut { display: none; }
-  .task-bar:has(.task-status) .task-auto span { display: none; }
 }
 @container composer (max-width: 475px) {
-  .composer-hints:has(.queue-count-button) .task-inline button span { display: none; }
-  .task-inline button span { display: inline; }
-  .task-inline button { padding: 6px; }
   .execution-settings-trigger { max-width: 104px; }
-  .queue-count-button { padding-inline: 3px; }
 }
-@container composer (max-width: 335px) {
-  .task-inline button span { display: none; }
-  .task-bar:has(.task-status) button { padding-inline: 4px; }
-  .task-bar:has(.task-status) .task-actions button:not(:last-child) svg { display: none; }
+
+/* Keep the most common actions reachable in a narrow sidebar. */
+.context-tabs {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding: 5px 7px;
+  gap: 3px; overflow: visible; container-type: inline-size;
 }
-@media (max-width: 720px) {
-  .task-bar { padding: 3px 6px; }
-  .task-bar button { padding: 5px 6px; min-height: 36px; }
-  .task-status { font-size: 11px; }
-  .task-actions { gap: 2px; }
+.context-tabs > button {
+  position: relative; min-width: 0; min-height: 33px; padding: 5px 1px;
+  border: 1px solid transparent; border-radius: 6px; font-size: 11px; color: var(--soft);
+}
+.context-tabs > button.active, html[data-theme="light"] .context-tabs > button.active {
+  color: var(--blue); border-color: color-mix(in srgb, var(--blue) 28%, transparent);
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+}
+.context-tabs > button:hover { background: var(--panel-2); }
+.context-tabs .tab-count { position: absolute; top: -3px; right: -1px; border-radius: 8px; padding: 0 4px; font-size: 10px; background: var(--blue); color: var(--panel); }
+@container (max-width: 305px) {
+  .context-tabs > button svg { display: none; }
+}
+.context-content:has(> div:not([hidden]) > .task-panel, > .side-chat) { padding: 12px; }
+.task-panel { display: grid; gap: 10px; min-width: 0; font-size: 13px; color: var(--soft); overflow-wrap: anywhere; }
+.task-card {
+  display: flex; flex-direction: column; gap: 11px; background: color-mix(in srgb, var(--panel-2) 68%, transparent);
+  border: 1px solid var(--line); padding: 13px; border-radius: 12px; min-width: 0;
+}
+.task-panel header, .task-actions, .task-values > div, .task-edit label {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.task-panel header strong { font-size: 13px; font-weight: 600; }
+.task-panel small { font-size: 12px; line-height: 1.65; color: var(--muted); }
+.task-panel .task-status { color: var(--blue); font-size: 12px; }
+.task-actions { flex-wrap: wrap; gap: 6px; }
+.task-actions:empty { display: none; }
+.task-actions button { flex: 1 0 auto; }
+.task-panel button {
+  display: inline-flex; justify-content: center; align-items: center; gap: 5px; font-size: 12px;
+  padding: 7px 9px; min-height: 33px; border-radius: 7px; color: var(--soft); background: var(--panel); border: 1px solid var(--line);
+}
+.task-panel header button { color: var(--blue); background: transparent; padding: 3px 4px; min-height: 25px; border-color: transparent; }
+.task-panel button:hover:not(:disabled) { border-color: var(--blue); }
+.task-panel .task-primary { background: var(--blue); color: var(--panel); border-color: transparent; }
+.task-panel .task-auto { padding: 3px 0; min-height: 27px; justify-content: space-between; background: transparent; border: 0; }
+.task-auto span { width: 31px; height: 18px; border-radius: 10px; padding: 3px; background: var(--muted); }
+.task-auto span::before { display: block; content: ""; width: 12px; height: 12px; border-radius: 50%; background: var(--panel); }
+.task-auto[aria-pressed=true] span { background: var(--green); }
+.task-auto[aria-pressed=true] span::before { transform: translateX(13px); }
+.task-values, .task-edit { min-width: 0; display: grid; gap: 9px; margin: 0; font-size: 12px; }
+.task-values dt { flex-shrink: 0; color: var(--muted); }
+.task-values dd { text-align: right; margin: 0; }
+.task-enabled { color: var(--green); }
+.task-edit { border-top: 1px solid var(--line); padding-top: 10px; }
+.task-edit select, .task-panel textarea { min-width: 0; min-height: 32px; padding: 7px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--soft); }
+.task-edit select { width: 66%; font-size: 12px; text-overflow: ellipsis; }
+.task-panel textarea { width: 100%; resize: vertical; font: inherit; line-height: 1.55; }
+.task-panel textarea:focus, .task-edit select:focus, .task-auto:focus-visible { outline: 1px solid var(--blue); }
+.side-chat { height: 100%; display: flex; flex-direction: column; }
+.side-log { min-height: 88px; flex: 1; overflow: auto; overscroll-behavior: contain; padding: 2px; }
+.side-log article { min-width: 0; }
+.side-log .prose { font-size: 13px; overflow-wrap: anywhere; }
+.side-log .prose pre { overflow-x: auto; }
+.side-question { margin: 10px 0 9px 22px; padding: 10px; border-radius: 10px; white-space: pre-wrap; background: color-mix(in srgb, var(--blue) 12%, var(--panel)); }
+.side-input { position: relative; }
+.side-input textarea { display: block; padding-right: 46px; max-height: 26dvh; }
+.side-input .task-primary { position: absolute; right: 7px; bottom: 7px; }
+@media (max-width: 1120px) {
+  .task-actions button, .task-auto, .task-edit select, .context-tabs > button { min-height: 38px; }
 }

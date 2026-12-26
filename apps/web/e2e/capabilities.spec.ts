@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 const origin = "http://10.0.0.123:8787";
-const thread = { id: "capabilities", title: "Capabilities", cwd: "/tmp", status: "completed", model: "test-model", canRetry: true, runtimeSettings: { sandbox: "readOnly", approvalPolicy: "on-request", model: "test-model", effort: "medium", mode: "default" } };
+const thread = { id: "capabilities", title: "Capabilities", cwd: "/tmp", status: "completed", model: "test-model", canRetry: true, runtimeSettings: { sandbox: "readOnly", approvalPolicy: "on-request", model: "test-model", effort: "medium", serviceTier: "default", mode: "default" } };
 const model = { id: "test", model: "test-model", displayName: "Test", isDefault: true, inputModalities: ["text"], supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "" }, { reasoningEffort: "high", description: "" }], serviceTiers: [{ id: "priority", name: "Fast", description: "" }] };
 
 async function open(page: Page, children = false) {
@@ -19,7 +19,7 @@ async function open(page: Page, children = false) {
       let data: unknown = [];
       if (method !== "GET") mutations.push({ url: url.pathname, method, body: request.postDataJSON() ?? {} });
       if (url.pathname === "/api/auth/me") data = { authenticated: true };
-      else if (url.pathname === "/api/models") data = [model];
+      else if (url.pathname === "/api/models") data = [model, { ...model, id: "other", model: "other-model", isDefault: false }];
       else if (url.pathname === "/api/threads") data = { threads: [snapshot.thread], nextCursor: url.searchParams.has("cursor") ? null : "next" };
       else if (url.pathname.endsWith("/goal")) data = { goal: null, supported: true, canControl: true };
       else if (url.pathname.endsWith("/permissions") && method === "PATCH") {
@@ -456,7 +456,11 @@ for (const width of [390, 1440]) {
 for (const width of [390, 1121, 1440]) {
   test("task controls separate immediate guidance, queue, pause and recovery at " + width, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
-    const { actions, emit, errors } = await open(page);
+    const { actions, emit, errors, mutations, panel } = await open(page);
+    const composer = page.locator(".composer textarea");
+    await composer.fill("now");
+    expect(await page.locator(".composer .task-panel, .composer .queue-count-button").count()).toBe(0);
+    if (width === 390) await page.getByRole("button", { name: "切换上下文侧栏", exact: true }).click();
     const requests: Record<string, unknown>[] = [];
     const running = { profile: "api", turnId: "active", auto: true, phase: "running", attempts: 0 };
     const activity = (active: boolean) => emit({ type: "thread_activity", activity: {
@@ -479,14 +483,14 @@ for (const width of [390, 1121, 1440]) {
     await expect(button("暂停当前任务")).toBeVisible();
     await auto.click();
     await expect(auto).toHaveAttribute("aria-pressed", "true");
-    const composer = page.locator(".composer textarea");
-    await composer.fill("later");
+    await panel.getByLabel("后续指令", { exact: true }).fill("later");
     await button("加入后续指令").click();
-    await expect.poll(() => actions.find(a => a.text === "later")?.type).toBe("queue_turn");
-    emit({ type: "turn_queued", threadId: thread.id, text: "later", queuedId: "later" });
-    await composer.fill("now");
+    await expect.poll(() => mutations.find(a => a.method === "POST" && a.url.endsWith("/queue"))?.body.text).toBe("later");
+    await expect(composer).toHaveValue("now");
+    if (width === 390) await button("关闭上下文").click();
     await button("发送").click();
     await expect.poll(() => actions.find(a => a.text === "now")?.type).toBe("steer_turn");
+    if (width === 390) await button("切换上下文侧栏").click();
     await button("暂停当前任务").click();
     await expect(page.locator(".task-status")).toContainText("正在暂停");
     activity(false);
@@ -504,6 +508,60 @@ for (const width of [390, 1121, 1440]) {
     expect(await page.locator(".composer").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await button("执行下一条指令").click();
     await expect.poll(() => requests.at(-1)).toEqual({ action: "next", turnId: "active" });
+    expect(errors).toEqual([]);
+  });
+}
+
+for (const width of [390, 1440]) {
+  test("live settings and side chat stay isolated from the primary composer at " + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { actions, emit, panel, tab, errors } = await open(page);
+    const composer = page.locator(".composer textarea");
+    await composer.fill("unsent draft");
+    const requests: Record<string, unknown>[] = [];
+    const messages: { question: string; answer: string; at: number }[] = [];
+    await page.route("**/api/threads/capabilities/turn-settings", async route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      await route.fulfill({ json: { ok: true, data: { auto: false, phase: "running", turnId: "live", overrides: body.changes } } });
+    });
+    await page.route("**/api/threads/capabilities/side-chat", async route => {
+      const req = route.request();
+      if (req.method() === "POST") messages.push({ question: req.postDataJSON().question, answer: "**独立回答** " + messages.length, at: Date.now() });
+      if (req.method() === "DELETE") messages.length = 0;
+      await route.fulfill({ json: { ok: true, data: { messages } } });
+    });
+    emit({ type: "thread_activity", activity: { threadId: thread.id, status: "running", activitySource: "console", activeTurnId: "live" } });
+    await tab("任务");
+    const button = (name: string) => panel.getByRole("button", { name, exact: true });
+    await expect(panel.locator(".task-values")).toContainText("已关闭");
+    await button("调整").click();
+    await panel.getByLabel("本轮模型").selectOption("other-model");
+    await panel.getByLabel("本轮思考程度").selectOption("high");
+    await panel.getByLabel("本轮 Fast").selectOption("on");
+    await button("应用到本轮").click();
+    await expect(panel.locator(".task-values")).toContainText("已开启");
+    expect(requests).toEqual([{ turnId: "live", changes: { model: "other-model", effort: "high", serviceTier: "priority" } }]);
+    await expect(page.locator(".thread-meta")).toContainText("other-model");
+    await expect(page.getByLabel("消息模型", { exact: true })).toHaveValue("test-model");
+    await button("旁问").click();
+    for (const q of ["进度", "为什么"]) {
+      await panel.getByLabel("旁问内容").fill(q);
+      await button("发送旁问").click();
+      await expect(panel.locator(".side-log")).toContainText(q);
+      await expect(panel.getByLabel("旁问内容")).toHaveValue("");
+    }
+    await expect(panel.locator(".side-log strong")).toHaveCount(2);
+    await expect(composer).toHaveValue("unsent draft");
+    expect(actions.filter(a => ["start_turn", "queue_turn", "steer_turn", "interrupt_turn"].includes(String(a.type)))).toEqual([]);
+    await expect(page.locator(".timeline")).not.toContainText("独立回答");
+    page.once("dialog", dialog => dialog.accept());
+    await button("清空旁问记录").click();
+    await expect(panel.locator(".side-log strong")).toHaveCount(0);
+    emit({ type: "thread_activity", activity: { threadId: thread.id, status: "completed", activeTurnId: null } });
+    await button("任务").click();
+    await expect(panel.locator(".task-values")).toContainText("test-model");
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     expect(errors).toEqual([]);
   });
 }
