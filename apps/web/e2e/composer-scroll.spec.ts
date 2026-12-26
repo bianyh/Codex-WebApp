@@ -7,10 +7,10 @@ const threads = ["first", "second"].map((id) => ({ id, title: `Thread ${id}`, cw
 const items = (id: string, count = 720) => Array.from({ length: count }, (_, index) => ({ id: `${id}-${index}`, kind: index % 2 === 0 ? "user" : "agent", status: index % 2 ? "final_answer" : undefined, text: index === count - 1 ? `LATEST ${id}` : `History ${id} ${index}\n\n${"Content for a long conversation. ".repeat(5)}` }));
 const model = { id: "test", model: "test-model", displayName: "Test model", isDefault: true, inputModalities: ["text"], supportedReasoningEfforts: [{ reasoningEffort: "high", description: "" }], serviceTiers: [{ id: "priority", name: "快速", description: "" }] };
 
-async function openConsole(page: Page, { synchronousFirst = false } = {}) {
+async function openConsole(page: Page, { synchronousFirst = false, history = items } = {}) {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const snapshots = new Map(threads.map((thread) => [thread.id, { thread, items: items(thread.id), pendingRequests: [] }]));
+  const snapshots = new Map(threads.map((thread) => [thread.id, { thread, items: history(thread.id), pendingRequests: [] }]));
   const sockets: Array<{ send: (event: string) => void }> = [];
   const subscriptions: string[] = [];
   let delayed = false;
@@ -139,6 +139,8 @@ for (const width of [390, 1440]) {
     await input.fill("12");
     await input.press("Enter");
     await expectAt(12);
+    expect(await page.locator(".message").count()).toBeLessThanOrEqual(96);
+    await expect(page.locator(".timeline")).not.toContainText("LATEST first");
     await page.locator(".timeline").hover(); await page.mouse.wheel(0, 90);
     await expect(up).toHaveAttribute("title", "回到本次提问");
     await up.click();
@@ -156,6 +158,16 @@ for (const width of [390, 1440]) {
     await expect(up).toBeEnabled();
     await up.click();
     await expect(up).toBeDisabled();
+    await counter.click();
+    await input.fill("183");
+    await input.press("Enter");
+    await expectAt(183);
+    await page.getByRole("button", { name: /加载后续消息/ }).click();
+    await expect(page.locator('[data-item-id="first-490"]')).toHaveCount(1);
+    await page.getByRole("button", { name: /加载更早消息/ }).click();
+    await expect(page.locator('[data-item-id="first-250"]')).toHaveCount(1);
+    await page.getByRole("button", { name: "回到最新" }).click();
+    await expectLatest(page, "first");
     expect(errors).toEqual([]);
   });
 }
@@ -177,4 +189,76 @@ test("draft survives incoming replies in long threads and sends the latest text"
   await page.keyboard.press("Control+Enter");
   await expect(page.locator(".timeline")).toContainText("请继续处理");
   await expect(input).toHaveValue("");
+});
+
+function longReplies(id: string, count: number) {
+  return items(id, count * 2).map((item, index) => item.kind === "user" ? item : {
+    ...item, text: "## 结果 " + index + "\n\n" + "这段内容包含测试所需的长正文。".repeat(550)
+      + "\n\n```ts\nconst n = " + index + ";\n```\n\n**结尾 " + index + "**",
+  });
+}
+
+test("large Markdown history limits parsing, preserves latest replies and supports direct jumps", async ({ page }) => {
+  const { emit, errors, snapshots } = await openConsole(page, { history: id => longReplies(id, 102) });
+  await expect(page.locator(".prose-code-block")).toHaveCount(3);
+  for (const i of [199, 201, 203]) await expect(page.locator(".timeline")).toContainText("结尾 " + i);
+  expect(await page.locator(".timeline").evaluate(el => el.textContent!.length)).toBeLessThan(65000);
+  await page.locator(".message-position").click();
+  await page.getByLabel("提问序号").fill("3");
+  await page.getByLabel("提问序号").press("Enter");
+  await expect(page.locator(".message-position")).toHaveText("3/102");
+  const card = page.locator('[data-item-id="first-5"]');
+  await expect(card).not.toContainText("结尾 5");
+  await expect(page.locator(".prose-code-block")).toHaveCount(0);
+  await card.getByRole("button", { name: "查看全部" }).click();
+  await expect(card).toContainText("结尾 5");
+  await expect(page.locator(".prose-code-block")).toHaveCount(1);
+  const input = page.locator(".composer textarea");
+  await input.fill("测试草稿");
+  emit({ type: "thread_snapshot", snapshot: snapshots.get("first") });
+  await expect(card).toContainText("结尾 5");
+  await expect(input).toHaveValue("测试草稿");
+  await card.getByRole("button", { name: "收起回复" }).click();
+  await expect(card).not.toContainText("结尾 5");
+  await expect(card.locator(".message-meta")).toBeInViewport();
+  expect(errors).toEqual([]);
+});
+
+test("mobile bulk expansion only affects historical replies and resets on thread change", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { errors } = await openConsole(page, { history: id => longReplies(id, 6) });
+  const timeline = page.locator(".timeline");
+  await expect(page.locator(".reply-preview")).toHaveCount(3);
+  const expand = page.getByRole("button", { name: "展开全部回复" });
+  await expect(expand).toBeInViewport();
+  await expand.click();
+  await expect(page.locator(".reply-preview")).toHaveCount(0);
+  await expect(page.locator(".prose-code-block")).toHaveCount(6);
+  await expect.poll(() => timeline.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(4);
+  await page.getByRole("button", { name: "收起历史长回复" }).click();
+  await expect(page.locator(".reply-preview")).toHaveCount(3);
+  await expect(page.locator(".prose-code-block")).toHaveCount(3);
+  expect(await timeline.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expand.click();
+  await expect(page.locator(".reply-preview")).toHaveCount(0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: /Thread second/ }).click();
+  await expect(page.locator(".reply-preview")).toHaveCount(3);
+  expect(errors).toEqual([]);
+});
+
+test("a new final reply does not fold the one being read", async ({ page }) => {
+  const { emit } = await openConsole(page, { history: id => longReplies(id, 5) });
+  await page.locator(".message-position").click();
+  await page.getByLabel("提问序号").fill("3");
+  await page.getByLabel("提问序号").press("Enter");
+  const card = page.locator('[data-item-id="first-5"]');
+  await expect(card.locator(".message-meta")).toBeInViewport();
+  await expect(page.getByRole("button", { name: "回到最新" })).toBeVisible();
+  emit({ type: "thread_event", threadId: "first", event: { method: "item/completed", params: {
+    item: { id: "new-answer", type: "agentMessage", phase: "final_answer", text: "下一条回复" }
+  } } });
+  await expect(page.locator(".timeline")).toContainText("下一条回复");
+  await expect(card).toContainText("结尾 5");
+  await expect(card.locator(".message-meta")).toBeInViewport();
 });

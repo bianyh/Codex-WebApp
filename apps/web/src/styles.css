@@ -175,7 +175,7 @@ code, pre { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospac
 .message-edit-button:disabled { color: #4f5865; cursor: not-allowed; opacity: .7; }
 .message-edit-button:disabled:hover { background: transparent; color: #4f5865; }
 .user-message { scroll-margin-top: 18px; }
-.message, .timeline-card { content-visibility: auto; contain-intrinsic-size: 80px; }
+.message, .timeline-card { content-visibility: auto; contain-intrinsic-size: auto 80px; }
 .load-earlier-button { width: min(420px, 100%); min-height: 34px; margin: 0 auto 18px; display: flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid #303945; border-radius: 5px; background: #171b21; color: #8fa0b6; font-size: 11px; }
 .load-earlier-button:hover:not(:disabled) { background: #222a35; color: #e5ebf4; }
 .load-earlier-button small { color: #667385; margin-left: 3px; }
@@ -726,3 +726,32 @@ html[data-theme] .app-shell:has(> .wallpaper-layer img) :is(.topbar,.timeline .m
 .diagram-stage { flex: 1; min-height: 0; overflow: hidden; touch-action: none; user-select: none; cursor: grab; }
 .diagram-stage:active { cursor: grabbing; }
 .diagram-stage img { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+
+/* Only the short excerpt enters Markdown rendering. Fade into the existing
+   panel so the background still works with transparent themes. */
+.reply-preview {
+  max-height: 10.2em;
+  overflow: clip;
+  -webkit-mask-image: linear-gradient(black 60%, transparent);
+  mask-image: linear-gradient(black 60%, transparent);
+}
+.reply-fold-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 14px;
+  margin: 6px auto 0;
+  border-radius: 18px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--blue);
+}
+.reply-fold-toggle:hover { border-color: var(--blue); }
+.message-nav-controls .reply-bulk-toggle { border-bottom: 1px solid var(--line); border-radius: 8px 8px 0 0; }
+.message-nav-controls .reply-bulk-toggle[aria-pressed=true] { background: var(--panel-2); color: var(--blue); }
+@media (max-width: 720px) {
+  .reply-fold-toggle, .message-nav-controls .reply-bulk-toggle { min-height: 42px; }
+}

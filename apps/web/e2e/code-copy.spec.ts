@@ -19,12 +19,13 @@ const markdown = [
 ].join("\n");
 const markdownImagePng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=", "base64");
 
-async function openConsole(page: Page, { clipboard = "api", light = false, message = markdown } = {}) {
+async function openConsole(page: Page, { clipboard = "api", light = false, message = markdown, historical = false } = {}) {
   const snapshot = {
     thread,
     items: [
       { id: "copy-user", kind: "user", text: "Show code" },
       { id: "copy-agent", kind: "agent", text: message, status: "final_answer" },
+      ...Array.from({ length: historical ? 3 : 0 }, (_, i) => ({ id: "recent-" + i, kind: "agent", text: "Recent", status: "final_answer" })),
     ],
     pendingRequests: [],
   };
@@ -266,4 +267,20 @@ test("fullscreen Mermaid fits, zooms, pans and returns to the inline diagram", a
   await expect(viewer.locator('output')).toHaveText('125%');
   await viewer.getByLabel('关闭全屏预览').click();
   await expect(open).toBeVisible();
+});
+
+test("copy from a folded reply includes the unmounted Markdown and formatted tail", async ({ page }) => {
+  const message = "## 标题\n\n" + "内容".repeat(800) + "\n\n**完整结尾**\n\n" + markdown;
+  await openConsole(page, { message, historical: true });
+  const card = page.locator('[data-item-id="copy-agent"]');
+  await expect(card.locator(".reply-preview")).toHaveCount(1);
+  await expect(card).not.toContainText("完整结尾");
+  const copied = () => page.evaluate(() => (window as Window & { __getCopiedText: () => string }).__getCopiedText());
+  await card.getByRole("button", { name: "复制整条回复（Markdown）" }).click();
+  await expect.poll(copied).toBe(message);
+  await card.getByLabel("选择复制格式").selectOption("纯文本");
+  await expect.poll(copied).toContain("完整结尾");
+  expect(await copied()).toContain("  return answer;");
+  await expect(card.locator(".reply-preview")).toHaveCount(1);
+  await expect(card.locator("pre")).toHaveCount(0);
 });

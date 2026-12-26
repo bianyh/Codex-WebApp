@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactElement, type RefObject } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { Check, ChevronDown, Copy, X } from "lucide-react";
 import { copyText } from "./WorkspaceFiles";
 
@@ -77,7 +79,21 @@ async function copyRich(plain: string, html: string) {
   }
 }
 
-export function ReplyCopy({ text, prose }: { text: string; prose: RefObject<HTMLDivElement | null> }) {
+// A collapsed reply has only an excerpt in the DOM. Parse the complete text
+// for an explicit formatted copy without expanding or moving the timeline.
+function formatUnabridged(content: ReactElement) {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    flushSync(() => root.render(content));
+    if (!container.hasChildNodes()) throw new Error("无法生成完整回复");
+    return formattedReply(container);
+  } finally {
+    root.unmount();
+  }
+}
+
+export function ReplyCopy({ text, prose, fullContent }: { text: string; prose: RefObject<HTMLDivElement | null>; fullContent?: ReactElement }) {
   const [status, setStatus] = useState("");
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -86,7 +102,7 @@ export function ReplyCopy({ text, prose }: { text: string; prose: RefObject<HTML
       if (format === "Markdown") await copyText(text);
       else {
         if (!prose.current) return;
-        const { plain, html } = formattedReply(prose.current);
+        const { plain, html } = fullContent ? formatUnabridged(fullContent) : formattedReply(prose.current);
         if (format === "纯文本") await copyText(plain);
         else await copyRich(plain, html);
       }

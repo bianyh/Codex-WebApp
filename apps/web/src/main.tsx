@@ -1,5 +1,6 @@
 import { Subagents } from "./Subagents";
 import { MessageNavigation, useMessageNavigation } from "./MessageNavigation";
+import { hasLongBody, isFinalAgentMessage, PAGE_SIZE, pageAround, recentReplyStart, replyPreview } from "./replyPreview";
 import { ReplyCopy } from "./ReplyCopy";
 import { AdvancedSearch } from "./AdvancedSearch";
 import { preferredAccount, defaultsKey, loadDefaults } from "./ThreadDefaults";
@@ -11,6 +12,7 @@ import React, {
   useMemo,
   useRef,
   useSyncExternalStore,
+  useTransition,
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
@@ -27,6 +29,7 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  ChevronUp,
   ChevronLeft,
   ChevronRight,
   ChevronsDownUp,
@@ -259,9 +262,7 @@ type TimelineSegment =
   | { kind: "user" | "final" | "system"; items: Item[] }
   | { kind: "process"; items: Item[] };
 
-const INITIAL_TIMELINE_ITEMS = 240;
-const TIMELINE_CHUNK_SIZE = 240;
-const TIMELINE_MAX_ITEMS = 360;
+const AUTO_EXPAND_PROCESS_LIMIT = 360;
 
 function codexErrorText(params: Record<string, unknown>): string {
   const value = params.error;
@@ -278,10 +279,6 @@ function codexErrorText(params: Record<string, unknown>): string {
   if (typeof params.message === "string" && params.message.trim()) return params.message.trim();
   if (typeof params.additionalDetails === "string" && params.additionalDetails.trim()) return params.additionalDetails.trim();
   return "Codex 执行失败，未返回详细错误信息";
-}
-
-function isFinalAgentMessage(item: Item): boolean {
-  return item.kind === "agent" && (item.status === "final_answer" || item.status === "final");
 }
 
 function segmentTimeline(items: Item[]): TimelineSegment[] {
@@ -500,7 +497,21 @@ function ThreadDrawer({
   );
 }
 
-type TimelineItemProps = { item: Item; cwd?: string; isLastUser?: boolean; editable?: boolean; editUnavailableReason?: string; onEdit?: (item: Item) => void; onOpenFile?: (entry: FsEntry) => void; onBranch?: (item: Item) => void; branchDisabledReason?: string };
+// Excerpts and detached clipboard content must not start image downloads,
+// Mermaid layout, or offer a copy button for an incomplete code block.
+const StaticMarkdown = memo(function StaticMarkdown({ text, preview }: { text: string; preview?: boolean }) {
+  return <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}
+    components={{
+      img: ({ alt }) => <span>{alt || "[图片]"}</span>,
+      // Keyboard focus must not enter a link hidden below the fade.
+      ...(preview ? { a: ({ children }: React.PropsWithChildren) => <span>{children}</span> } : {}),
+    }}>
+    {normalizeMarkdownMath(normalizeBareMermaid(text))}
+  </ReactMarkdown>;
+});
+
+type ToggleReply = (id: string, button: HTMLButtonElement) => void;
+type TimelineItemProps = { folded?: boolean; onToggleReply?: ToggleReply; item: Item; cwd?: string; isLastUser?: boolean; editable?: boolean; editUnavailableReason?: string; onEdit?: (item: Item) => void; onOpenFile?: (entry: FsEntry) => void; onBranch?: (item: Item) => void; branchDisabledReason?: string };
 
 const TimelineItem = memo(function TimelineItem(props: TimelineItemProps) {
   return <ErrorBoundary resetKey={props.item} fallback={<div className="timeline-card">这条消息无法显示</div>}>
@@ -508,7 +519,7 @@ const TimelineItem = memo(function TimelineItem(props: TimelineItemProps) {
   </ErrorBoundary>;
 });
 
-function TimelineItemContent({ item, cwd, isLastUser = false, editable = false, editUnavailableReason, onEdit, onOpenFile, onBranch, branchDisabledReason }: TimelineItemProps) {
+function TimelineItemContent({ folded, onToggleReply, item, cwd, isLastUser = false, editable = false, editUnavailableReason, onEdit, onOpenFile, onBranch, branchDisabledReason }: TimelineItemProps) {
   const replyBody = useRef<HTMLDivElement>(null);
   const branchButton = onBranch && !item.queueId && !item.id.startsWith("local-user-") && <button type="button" className="message-branch-button" disabled={Boolean(branchDisabledReason) || !item.turnId} onClick={() => onBranch(item)} title={branchDisabledReason ?? (!item.turnId ? "请刷新对话以读取分支位置" : "从这轮对话创建新分支")} aria-label="从这里创建分支"><GitBranch size={14} /></button>;
   if (["agents", "search", "image", "review", "sleep", "compaction"].includes(item.kind)) return <StructuredItem item={item} cwd={cwd} onOpenFile={onOpenFile} />;
@@ -543,12 +554,18 @@ function TimelineItemContent({ item, cwd, isLastUser = false, editable = false, 
           <div className="message-meta">
             Codex{" "}
             <span>{itemTimestamp(item)} · {isFinalAgentMessage(item) ? "最终回复" : item.status === "inProgress" ? "正在生成" : "执行过程"}</span>
-            {item.text && <ReplyCopy text={item.text} prose={replyBody} />}
+            {item.text && <ReplyCopy text={item.text} prose={replyBody} fullContent={folded ? <StaticMarkdown text={item.text} /> : undefined} />}
             {isFinalAgentMessage(item) && branchButton}
           </div>
-          <div className="prose" ref={replyBody}>
-            <MessageMarkdown text={item.text ?? ""} cwd={cwd} onOpenFile={onOpenFile} />
+          <div className={folded ? "prose reply-preview" : "prose"} ref={replyBody}>
+            {folded ? <StaticMarkdown preview text={replyPreview(item.text ?? "")} />
+              : <MessageMarkdown text={item.text ?? ""} cwd={cwd} onOpenFile={onOpenFile} />}
           </div>
+          {folded !== undefined && <button type="button" className="reply-fold-toggle" aria-expanded={!folded}
+            onClick={event => onToggleReply?.(item.id, event.currentTarget)}>
+            {folded ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+            {folded ? "查看全部" : "收起回复"}
+          </button>}
         </div>
       </article>
     );
@@ -714,6 +731,7 @@ function DeferredProcess({ threadId, turnId, olderCursor, recentState, visibleId
 }
 
 const TimelineSegments = memo(function TimelineSegments({
+  replyFolds, onToggleReply,
   threadId,
   items,
   cwd,
@@ -728,6 +746,8 @@ const TimelineSegments = memo(function TimelineSegments({
   onBranch,
   branchDisabledReason,
 }: {
+  replyFolds: Map<string, boolean>;
+  onToggleReply: ToggleReply;
   threadId: string;
   items: Item[];
   cwd?: string;
@@ -746,15 +766,17 @@ const TimelineSegments = memo(function TimelineSegments({
   const visibleIds = useMemo(() => new Set(items.map(item => item.id)), [items]);
   return (
     <>
-      {segments.map((segment, index) => {
+      {segments.flatMap((segment) => {
         if (segment.kind === "process") {
-          return <ProcessGroup key={`process-${index}`} items={segment.items} cwd={cwd} open={processExpanded} onToggle={onToggleProcess} onOpenFile={onOpenFile} />;
+          return <ProcessGroup key={`process-${segment.items[0]!.id}`} items={segment.items} cwd={cwd} open={processExpanded} onToggle={onToggleProcess} onOpenFile={onOpenFile} />;
         }
         return segment.items.flatMap((item) => [
           <TimelineItem
             key={item.id}
             item={item}
             cwd={cwd}
+            folded={replyFolds.get(item.id)}
+            onToggleReply={onToggleReply}
             isLastUser={item.id === lastUserItem?.id}
             editable={item.id === lastUserItem?.id && !isRunning && canEditLastMessage}
             editUnavailableReason={isRunning ? "请先中止当前运行" : editUnavailableReason}
@@ -770,6 +792,169 @@ const TimelineSegments = memo(function TimelineSegments({
       })}
     </>
   );
+});
+
+type TimelineProps = Omit<React.ComponentProps<typeof TimelineSegments>,
+  "lastUserItem" | "processExpanded" | "onToggleProcess" | "replyFolds" | "onToggleReply"> & {
+  summary: boolean;
+  paginated: boolean;
+  followSend: React.RefObject<(() => void) | null>;
+};
+
+// Mounted with the thread id as key. Navigation, folding and scroll events stay
+// local to the timeline and never re-render the composer or the two sidebars.
+const ConversationTimeline = memo(function ConversationTimeline({ items, summary, paginated, followSend, ...props }: TimelineProps) {
+  const container = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  // Do not fold the third most recent answer out from under a reader when
+  // another turn completes. Catch up with the cutoff on return to the tail.
+  const recentStart = useMemo(() => recentReplyStart(items), [items]);
+  const [readingCutoff, setReadingCutoff] = useState<number | null>(null);
+  const following = readingCutoff === null;
+  const foldBefore = Math.min(readingCutoff ?? recentStart, recentStart);
+  const [page, setPage] = useState(() => pageAround(items.length, items.length));
+  // Reconnecting can replace a large live snapshot with a much shorter summary.
+  // Bound growth during live tasks, retaining the current page while reading.
+  const limit = page.start + 2 * PAGE_SIZE;
+  if (page.start > Math.max(0, items.length - PAGE_SIZE) || (page.end !== undefined && page.end >= items.length)) {
+    setPage(pageAround(items.length, items.length));
+  } else if (page.end === undefined && limit < items.length) {
+    setPage(following ? pageAround(items.length, items.length) : { start: page.start, end: limit });
+  }
+  const end = page.end ?? items.length;
+  const start = page.start;
+  const hasLater = end < items.length;
+  const visible = useMemo(() => items.slice(start, end), [items, start, end]);
+  const navigation = useMessageNavigation(container, items, start);
+  const update = navigation.update;
+  const cancelEntry = useThreadEntryScroll(container, content, update);
+
+  const processKey = "process-expanded:" + props.threadId;
+  const [processSetting, setProcessSetting] = useState(() => sessionStorage.getItem(processKey));
+  const processExpanded = processSetting === null
+    ? props.isRunning && (paginated || items.length <= AUTO_EXPAND_PROCESS_LIMIT)
+    : processSetting === "true";
+  const toggleProcess = useCallback(() => {
+    sessionStorage.setItem(processKey, String(!processExpanded));
+    setProcessSetting(String(!processExpanded));
+  }, [processKey, processExpanded]);
+
+  const [display, setDisplay] = useState({ expandAll: false, exceptions: new Set<string>() });
+  const [pending, transition] = useTransition();
+  const replyFolds = useMemo(() => {
+    const folds = new Map<string, boolean>();
+    for (let i = 0; i < visible.length && start + i < foldBefore; i++) {
+      const item = visible[i]!;
+      if (isFinalAgentMessage(item) && hasLongBody(item.text ?? "")) {
+        const folded = display.exceptions.has(item.id) ? display.expandAll : !display.expandAll;
+        folds.set(item.id, folded);
+      }
+    }
+    return folds;
+  }, [visible, start, foldBefore, display]);
+  const expanded = !Array.from(replyFolds.values()).some(Boolean);
+  const anchor = useRef<{ node: HTMLElement; top: number } | null>(null);
+  const rememberPosition = useCallback((node?: HTMLElement | null) => {
+    const viewport = container.current;
+    if (!viewport) return;
+    const top = viewport.getBoundingClientRect().top;
+    const current = node ?? Array.from(content.current!.children).find((el): el is HTMLElement =>
+      el instanceof HTMLElement && !el.matches(".load-earlier-button") && el.getBoundingClientRect().bottom > top);
+    if (current) anchor.current = { node: current, top: current.getBoundingClientRect().top - top };
+  }, []);
+  const toggleReply = useCallback<ToggleReply>((id, button) => {
+    rememberPosition(button.closest("article"));
+    setDisplay(old => {
+      const exceptions = new Set(old.exceptions);
+      if (exceptions.has(id)) exceptions.delete(id);
+      else exceptions.add(id);
+      return { ...old, exceptions };
+    });
+  }, [rememberPosition]);
+
+  useLayoutEffect(() => {
+    const viewport = container.current!;
+    const saved = anchor.current;
+    anchor.current = null;
+    if (saved?.node.isConnected) {
+      const rect = saved.node.getBoundingClientRect();
+      // If the reader was deep inside a reply that just collapsed, show its heading.
+      const top = saved.top + rect.height < 40 ? 18 : saved.top;
+      viewport.scrollTop += rect.top - viewport.getBoundingClientRect().top - top;
+    }
+  }, [display, page]);
+
+  const syncScroll = useCallback(() => {
+    const viewport = container.current;
+    if (!viewport) return;
+    const atEnd = !hasLater && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
+    setReadingCutoff(old => atEnd ? null : old ?? recentStart);
+    update();
+  }, [hasLater, update, recentStart]);
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(syncScroll);
+    observer.observe(container.current!);
+    observer.observe(content.current!);
+    syncScroll();
+    return () => observer.disconnect();
+  }, [syncScroll, start, end]);
+
+  const scrollToEnd = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = container.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: hasLater ? "instant" : "smooth" });
+    });
+  }, [hasLater]);
+  React.useImperativeHandle(followSend, () => () => { if (following) scrollToEnd(); }, [following, scrollToEnd]);
+
+  const jump = (index: number) => {
+    cancelEntry();
+    const position = navigation.request(index);
+    if (position === undefined) return;
+    if (position < start || (hasLater && position >= end - 8)) setPage(pageAround(position, items.length));
+  };
+  const changePage = (direction: -1 | 1) => {
+    cancelEntry();
+    rememberPosition();
+    // Overlap one page so the visible messages remain anchored during a prepend.
+    const first = direction < 0 ? Math.max(0, start - PAGE_SIZE) : Math.max(start, end - PAGE_SIZE);
+    const last = direction < 0 ? Math.min(end, start + PAGE_SIZE) : Math.min(items.length, end + PAGE_SIZE);
+    setPage({ start: first, end: last < items.length ? last : undefined });
+  };
+  return <>
+    <div className="timeline" ref={container} tabIndex={0} onScroll={syncScroll}>
+      <div className="timeline-content" ref={content}>
+        {summary && <div className="timeline-error-card" role="status">
+          <CircleAlert size={16} />
+          <div className="prose">Codex 暂未返回完整历史。已显示用户消息和最终回复；部分历史执行明细暂不可用。</div>
+        </div>}
+        {start > 0 && <button className="load-earlier-button" onClick={() => changePage(-1)}>
+          <ArrowUp size={14} />加载更早消息<small>还剩 {start} 条</small>
+        </button>}
+        <TimelineSegments {...props} items={visible} lastUserItem={navigation.lastPosition === undefined ? undefined : items[navigation.lastPosition]}
+          processExpanded={processExpanded} onToggleProcess={toggleProcess}
+          replyFolds={replyFolds} onToggleReply={toggleReply} />
+        {hasLater && <button className="load-earlier-button" onClick={() => changePage(1)}>
+          <ArrowDown size={14} />加载后续消息<small>还剩 {items.length - end} 条</small>
+        </button>}
+        {!items.length && <div className="empty-thread">
+          <div className="empty-icon"><Code2 size={22} /></div>
+          <h3>开始一个新的 Codex 任务</h3><p>描述你想完成的工作，Codex 会在本机项目中执行。</p>
+        </div>}
+      </div>
+    </div>
+    {(navigation.count > 0 || replyFolds.size > 0) && <MessageNavigation {...navigation} jump={jump}
+      replies={!replyFolds.size ? undefined : { expanded, pending, toggle: () => {
+        cancelEntry();
+        rememberPosition();
+        transition(() => setDisplay({ expandAll: !expanded, exceptions: new Set() }));
+      } }} />}
+    {!following && <button className="jump-button" onClick={() => {
+      cancelEntry();
+      if (hasLater) setPage(pageAround(items.length, items.length));
+      scrollToEnd();
+    }}><ArrowDown size={15} />回到最新</button>}
+  </>;
 });
 
 function ApprovalBar({
@@ -1108,6 +1293,7 @@ function App() {
   const [connection, setConnection] = useState("connecting");
   const [composerDraft] = useState(createDraft);
   const setInput = composerDraft.set;
+  const composerInitialized = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [requests, setRequests] = useState<RequestItem[]>([]);
@@ -1147,8 +1333,7 @@ function App() {
   threadListFilterRef.current = { archived: archivedThreads };
   const applyEventRef = useRef<(event: TimelineEvent) => void>(() => {});
   const pendingSendRef = useRef<{ threadId: string; text: string; editing: typeof editingLastMessage } | null>(null);
-  const timelineRef = useRef<HTMLDivElement>(null);
-  const timelineContentRef = useRef<HTMLDivElement>(null);
+  const followSend = useRef<() => void>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   // Leave keystrokes and IME composition to the browser. Only external edits
   // (retry, thread switch, send) need to write back into the native control.
@@ -1160,19 +1345,12 @@ function App() {
   const attachmentsRef = useRef<UploadAttachment[]>([]);
   const hadStoredDefaultModel = useRef(localStorage.getItem("codex-console-default-model") !== null);
   const freshThreadRef = useRef<string | null>(null);
-  const [autoFollow, setAutoFollow] = useState(true);
-  const navigation = useMessageNavigation(timelineRef, snapshot?.items, snapshot?.thread.id);
-  const updateMessageNavigation = navigation.update;
-  const [processExpanded, setProcessExpanded] = useState(true);
-  const [visibleStart, setVisibleStart] = useState(0);
   const selectedProfile = selected
     ? (snapshot?.thread.id === selected ? snapshot.thread.profile : undefined) ?? threads.find((thread) => thread.id === selected)?.profile ?? "api"
     : "api";
   const activeModels = selectedProfile === "official" ? officialModels : models;
   const selectedModel = selected ? threadModels[selected] ?? (selectedProfile === "official" ? "" : defaultModel) : defaultModel;
   const turnIsActive = isTurnActiveStatus(snapshot?.thread.status);
-  const trimTimelineRef = useRef(true);
-  const pendingPrependHeightRef = useRef<number | null>(null);
   const clearAttachments = useCallback(() => {
     setAttachments((items) => {
       for (const item of items) if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
@@ -1236,25 +1414,12 @@ function App() {
   useEffect(() => {
     attachmentsRef.current = attachments;
   }, [attachments]);
-  useEffect(() => {
-    if (!selected || snapshot?.thread.id !== selected) return;
-    const saved = sessionStorage.getItem("process-expanded:" + selected);
-    setProcessExpanded(saved === null ? turnIsActive &&
-      (snapshot.thread.historyMode === "paginated" || snapshot.items.length <= TIMELINE_MAX_ITEMS) : saved === "true");
-  }, [selected, snapshot?.thread.id, turnIsActive]);
   useEffect(() => () => {
     for (const attachment of attachmentsRef.current) {
       if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
     }
   }, []);
 
-  const cancelEntryScroll = useThreadEntryScroll({
-    selected, renderedThreadId: snapshot?.thread.id, itemCount: snapshot?.items.length ?? 0,
-    visibleStart, initialCount: INITIAL_TIMELINE_ITEMS, setVisibleStart,
-    containerRef: timelineRef, contentRef: timelineContentRef,
-    reset: () => { trimTimelineRef.current = true; pendingPrependHeightRef.current = null; setAutoFollow(true); },
-    positioned: () => { setAutoFollow(true); updateMessageNavigation(); },
-  });
   const loadThreads = useCallback(async (cursor?: string, background = false) => {
     const generation = ++threadListGeneration.current;
     const params = new URLSearchParams({ page: "true", archived: String(archivedThreads), search: threadQuery });
@@ -1756,7 +1921,10 @@ function App() {
     if (!selected || !authenticated) return;
     setEditingLastMessage(null);
     const draft = branchDraftRef.current?.threadId === selected ? branchDraftRef.current : null;
-    setInput(draft?.text ?? "");
+    // The composer can receive keystrokes before the first thread list returns.
+    // Only reset an existing draft on a subsequent switch or an explicit fork.
+    if (composerInitialized.current || draft) setInput(draft?.text ?? "");
+    composerInitialized.current = true;
     branchDraftRef.current = null;
     if (!draft?.keepAttachments) clearAttachments();
     setQueuedTurns([]);
@@ -1794,24 +1962,6 @@ function App() {
     setContinueFrom((id) => id === selected ? id : null);
     setPermissionsFor((id) => id === selected ? id : null);
   }, [selected]);
-  useEffect(() => {
-    const frame = requestAnimationFrame(updateMessageNavigation);
-    return () => cancelAnimationFrame(frame);
-  }, [snapshot?.thread.id, snapshot?.items.length, updateMessageNavigation]);
-  useEffect(() => {
-    window.addEventListener("resize", updateMessageNavigation);
-    return () => window.removeEventListener("resize", updateMessageNavigation);
-  }, [updateMessageNavigation]);
-  useLayoutEffect(() => {
-    const container = timelineRef.current;
-    if (!container) return;
-    const previousHeight = pendingPrependHeightRef.current;
-    if (previousHeight !== null) {
-      pendingPrependHeightRef.current = null;
-      container.scrollTop += container.scrollHeight - previousHeight;
-      updateMessageNavigation();
-    }
-  }, [selected, snapshot?.thread.id, snapshot?.items.length, visibleStart, updateMessageNavigation]);
   const removeAttachment = (id: string) => {
     setAttachments((items) => {
       const removed = items.find((item) => item.id === id);
@@ -1905,14 +2055,7 @@ function App() {
       setSnapshot((current) => current
         ? { ...current, items: [...current.items, optimisticItem] }
         : current);
-      if (autoFollow) {
-        requestAnimationFrame(() =>
-          timelineRef.current?.scrollTo({
-            top: timelineRef.current.scrollHeight,
-            behavior: "smooth",
-          }),
-        );
-      }
+      followSend.current?.();
     }
     wsRef.current.send(JSON.stringify({
       type: actionType,
@@ -2002,18 +2145,6 @@ function App() {
       }),
     );
   };
-  const lastUserItem = snapshot ? [...snapshot.items].reverse().find((item) => item.kind === "user") : undefined;
-  // A reconnect can replace thousands of live events with a bounded preview.
-  // The previous offset must not cut off the entire replacement timeline.
-  const itemCount = snapshot?.items.length ?? 0;
-  const windowStart = Math.min(visibleStart, Math.max(0, itemCount - INITIAL_TIMELINE_ITEMS));
-  const timelineStart = trimTimelineRef.current ? Math.max(windowStart, itemCount - TIMELINE_MAX_ITEMS) : windowStart;
-  const visibleTimelineItems = useMemo(() => snapshot?.items.slice(timelineStart) ?? [], [snapshot?.items, timelineStart]);
-  const threadId = snapshot?.thread.id;
-  const toggleProcess = useCallback(() => {
-    sessionStorage.setItem("process-expanded:" + threadId, String(!processExpanded));
-    setProcessExpanded(!processExpanded);
-  }, [threadId, processExpanded]);
   if (authenticated === null)
     return (
       <div className="loading-screen">
@@ -2034,15 +2165,6 @@ function App() {
     setContextTab("goal");
     if (window.matchMedia("(min-width: 1121px)").matches) setRightSidebarCollapsed(false);
     else setContextOpen(true);
-  };
-  const loadEarlierMessages = () => {
-    if (!snapshot || timelineStart <= 0 || pendingPrependHeightRef.current !== null) return;
-    cancelEntryScroll();
-    const container = timelineRef.current;
-    if (container) pendingPrependHeightRef.current = container.scrollHeight;
-    trimTimelineRef.current = false;
-    setAutoFollow(false);
-    setVisibleStart(Math.max(0, timelineStart - TIMELINE_CHUNK_SIZE));
   };
   return (
     <SidebarLayout leftCollapsed={leftSidebarCollapsed} rightCollapsed={rightSidebarCollapsed}>
@@ -2160,95 +2282,18 @@ function App() {
         {goalControls.state?.goal && <button className="goal-summary" onClick={openGoalPanel} aria-label="查看当前目标">
           <Target size={15} /><span className={`goal-status ${goalControls.state.goal.status}`}>{goalStatusLabels[goalControls.state.goal.status]}</span><span className="goal-summary-objective">{goalControls.state.goal.objective}</span>
         </button>}
-        <div
-          className="timeline"
-          ref={timelineRef}
-          tabIndex={0}
-          onScroll={(event) => {
-            const target = event.currentTarget;
-            const following = target.scrollHeight - target.scrollTop - target.clientHeight < 80;
-            setAutoFollow(following);
-            if (!following) trimTimelineRef.current = false;
-            updateMessageNavigation();
-          }}
-        >
-          <div className="timeline-content" ref={timelineContentRef}>
-          {!snapshot && (
-            <div className="loading-state">
-              <LoaderCircle className="spin" size={19} />
-              正在加载线程
-            </div>
-          )}
-          {snapshot && (
-            <MermaidTheme value={theme}>
-              {snapshot.historyDetail === "summary" && (
-                <div className="timeline-error-card" role="status">
-                  <CircleAlert size={16} />
-                  <div className="prose">Codex 暂未返回完整历史。已显示用户消息和最终回复；部分历史执行明细暂不可用。</div>
-                </div>
-              )}
-              {timelineStart > 0 && (
-                <button
-                  className="load-earlier-button"
-                  onClick={loadEarlierMessages}
-                  disabled={pendingPrependHeightRef.current !== null}
-                >
-                  <ArrowUp size={14} />
-                  加载更早消息
-                  <small>还剩 {timelineStart} 条</small>
-                </button>
-              )}
-              <TimelineSegments
-                threadId={snapshot.thread.id}
-                items={visibleTimelineItems}
-                cwd={snapshot.thread.cwd}
-                isRunning={turnIsActive}
-                processExpanded={processExpanded}
-                onToggleProcess={toggleProcess}
-                lastUserItem={lastUserItem}
-                canEditLastMessage={snapshot.thread.canRetry === true}
-                editUnavailableReason="该线程仍被另一个 Codex 窗口占用，请关闭原窗口或从本控制台打开后再编辑"
-                onEdit={beginEditLastMessage}
-                onOpenFile={setPreviewEntry}
-                onBranch={beginBranch}
-                branchDisabledReason={turnIsActive || snapshot.compaction === "running" || queuedTurns.length ? "请先结束当前任务并处理排队指令，再创建分支" : selectedArchived ? "请先恢复归档线程" : undefined}
-              />
-            </MermaidTheme>
-          )}
-          {snapshot?.items.length === 0 && (
-            <div className="empty-thread">
-              <div className="empty-icon">
-                <Code2 size={22} />
-              </div>
-              <h3>开始一个新的 Codex 任务</h3>
-              <p>描述你想完成的工作，Codex 会在本机项目中执行。</p>
-            </div>
-          )}
-          </div>
-        </div>
-        {navigation.count > 0 && (
-          <MessageNavigation key={snapshot?.thread.id} {...navigation} jump={index => {
-            cancelEntryScroll();
-            const position = navigation.request(index);
-            if (position === undefined) return;
-            trimTimelineRef.current = false;
-            if (position < timelineStart) setVisibleStart(Math.max(0, position - 1));
-          }} />
-        )}
-        {!autoFollow && (
-          <button
-            className="jump-button"
-            onClick={() =>
-              timelineRef.current?.scrollTo({
-                top: timelineRef.current.scrollHeight,
-                behavior: "smooth",
-              })
-            }
-          >
-            <ArrowDown size={15} />
-            回到最新
-          </button>
-        )}
+        {!snapshot ? <div className="timeline"><div className="loading-state">
+          <LoaderCircle className="spin" size={19} />正在加载线程
+        </div></div> : <MermaidTheme value={theme}>
+          <ConversationTimeline key={snapshot.thread.id} followSend={followSend}
+            items={snapshot.items} threadId={snapshot.thread.id} cwd={snapshot.thread.cwd}
+            summary={snapshot.historyDetail === "summary"} paginated={snapshot.thread.historyMode === "paginated"}
+            isRunning={turnIsActive} canEditLastMessage={snapshot.thread.canRetry === true}
+            editUnavailableReason="该线程仍被另一个 Codex 窗口占用，请关闭原窗口或从本控制台打开后再编辑"
+            onEdit={beginEditLastMessage} onOpenFile={setPreviewEntry} onBranch={beginBranch}
+            branchDisabledReason={turnIsActive || snapshot.compaction === "running" || queuedTurns.length ? "请先结束当前任务并处理排队指令，再创建分支" : selectedArchived ? "请先恢复归档线程" : undefined}
+          />
+        </MermaidTheme>}
         {requests[0] && (
           <ApprovalBar key={requests[0].id} request={requests[0]} onRespond={respond} />
         )}
@@ -2367,7 +2412,7 @@ function App() {
                   </button>
                 )}
                 <SendButton draft={composerDraft} hasAttachments={attachments.length > 0}
-                  disabled={busy || uploading} onSend={() => void send()} />
+                  disabled={busy || uploading || !selected || snapshot?.thread.id !== selected} onSend={() => void send()} />
               </div>
             </div>
           </div>
@@ -2489,6 +2534,8 @@ function App() {
         className="logout-float"
         onClick={async () => {
           await api("/api/auth/logout", { method: "POST" });
+          setInput("");
+          composerInitialized.current = false;
           setAuthenticated(false);
         }}
         aria-label="退出登录"

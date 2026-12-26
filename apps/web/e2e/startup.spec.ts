@@ -42,6 +42,21 @@ async function setup(page: Page, { saved, missing = false, fail = false, holdLis
   return { errors, reads, listQueries, releaseList, emit: (value: unknown) => emit(value), setList: (ids: string[]) => { listed = ids.map(thread); } };
 }
 
+test("typing during the first index request survives initial selection but not a thread switch", async ({ page }) => {
+  const { releaseList } = await setup(page, { holdList: true });
+  const input = page.locator(".composer textarea");
+  const send = page.getByRole("button", { name: "发送", exact: true });
+  await input.fill("保留这段草稿");
+  await expect(send).toBeDisabled();
+  releaseList();
+  await expect(page.locator(".final-agent-message")).toContainText("Latest recent");
+  await expect(input).toHaveValue("保留这段草稿");
+  await expect(send).toBeEnabled();
+  await page.getByRole("button", { name: /Thread saved/ }).click();
+  await expect(page.locator(".final-agent-message")).toContainText("Latest saved");
+  await expect(input).toHaveValue("");
+});
+
 test("restores the last conversation while the sidebar list is still pending", async ({ page }) => {
   const { errors, releaseList, reads } = await setup(page, { saved: "saved", holdList: true });
   await expect(page.locator(".final-agent-message")).toHaveText(/Latest saved/);
