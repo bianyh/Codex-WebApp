@@ -136,9 +136,11 @@ const storedThreadModels = (): Record<string, string> => {
 };
 
 const storedBoolean = (key: string): boolean => localStorage.getItem(key) === "true";
+const selectedThreadKey = "codex-console-selected-thread";
 
 function storedSelectedThreadId(): string | null {
-  const value = localStorage.getItem("codex-console-selected-thread");
+  // A reload should restore this tab even if another tab switched conversations.
+  const value = sessionStorage.getItem(selectedThreadKey) ?? localStorage.getItem(selectedThreadKey);
   return value && value.length <= 512 ? value : null;
 }
 
@@ -1345,9 +1347,11 @@ function App() {
   const attachmentsRef = useRef<UploadAttachment[]>([]);
   const hadStoredDefaultModel = useRef(localStorage.getItem("codex-console-default-model") !== null);
   const freshThreadRef = useRef<string | null>(null);
-  const selectedProfile = selected
-    ? (snapshot?.thread.id === selected ? snapshot.thread.profile : undefined) ?? threads.find((thread) => thread.id === selected)?.profile ?? "api"
-    : "api";
+  const currentThread = snapshot?.thread.id === selected
+    ? snapshot.thread
+    : threads.find((thread) => thread.id === selected);
+  const currentTitle = currentThread ? currentThread.title?.trim() || "未命名线程" : undefined;
+  const selectedProfile = currentThread?.profile ?? threads.find((thread) => thread.id === selected)?.profile ?? "api";
   const activeModels = selectedProfile === "official" ? officialModels : models;
   const selectedModel = selected ? threadModels[selected] ?? (selectedProfile === "official" ? "" : defaultModel) : defaultModel;
   const turnIsActive = isTurnActiveStatus(snapshot?.thread.status);
@@ -1408,8 +1412,13 @@ function App() {
     localStorage.setItem("codex-console-right-sidebar-collapsed", String(rightSidebarCollapsed));
   }, [rightSidebarCollapsed]);
   useEffect(() => {
-    if (selected && !selectedArchived) localStorage.setItem("codex-console-selected-thread", selected);
-    else localStorage.removeItem("codex-console-selected-thread");
+    document.title = authenticated && currentTitle ? `codex-${currentTitle}` : "Codex Console";
+  }, [authenticated, currentTitle]);
+  useEffect(() => {
+    for (const storage of [sessionStorage, localStorage]) {
+      if (selected && !selectedArchived) storage.setItem(selectedThreadKey, selected);
+      else storage.removeItem(selectedThreadKey);
+    }
   }, [selected, selectedArchived]);
   useEffect(() => {
     attachmentsRef.current = attachments;
@@ -2152,8 +2161,6 @@ function App() {
       </div>
     );
   if (!authenticated) return <Login onLogin={() => setAuthenticated(true)} />;
-  const currentThread =
-    snapshot?.thread ?? threads.find((thread) => thread.id === selected);
   const continueBlocked = selectedArchived ? "请先恢复归档线程" :
     turnIsActive || snapshot?.compaction === "running" || queuedTurns.length || requests.length
       ? "请先结束当前任务并处理排队指令和待处理请求" :
@@ -2212,7 +2219,7 @@ function App() {
           </button>
           <div className="topbar-title">
             <span className="eyebrow">WORKSPACE</span>
-            <h2>{currentThread?.title ?? "选择一个线程"}</h2>
+            <h2>{currentTitle ?? "选择一个线程"}</h2>
           </div>
           <div className="topbar-actions">
             <button className="icon-button" disabled={!snapshot} onClick={() => setThreadActionsOpen(true)} aria-label="线程操作" title="查看对话 ID、权限、重命名、分支和归档"><MoreHorizontal size={18} /></button>

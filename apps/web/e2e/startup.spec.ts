@@ -42,6 +42,40 @@ async function setup(page: Page, { saved, missing = false, fail = false, holdLis
   return { errors, reads, listQueries, releaseList, emit: (value: unknown) => emit(value), setList: (ids: string[]) => { listed = ids.map(thread); } };
 }
 
+test("browser and home screen icons load at their declared sizes", async ({ page }) => {
+  await setup(page);
+  const icons = await page.locator('link[rel="icon"], link[rel="apple-touch-icon"]').evaluateAll(links =>
+    Promise.all(links.map(async link => {
+      const image = new Image();
+      image.src = (link as HTMLLinkElement).href;
+      await image.decode();
+      return [link.getAttribute("rel"), link.getAttribute("sizes"), image.naturalWidth, image.naturalHeight];
+    })),
+  );
+  expect(icons).toEqual(expect.arrayContaining([
+    ["icon", "16x16", 16, 16], ["icon", "32x32", 32, 32], ["apple-touch-icon", "180x180", 180, 180],
+  ]));
+});
+
+test("each tab keeps its own conversation title through reload, live rename and logout", async ({ page, context }) => {
+  const { emit, errors } = await setup(page);
+  await expect(page).toHaveTitle("codex-Thread recent");
+  const other = await context.newPage();
+  await setup(other);
+  await other.getByRole("button", { name: /Thread saved/ }).click();
+  await expect(other).toHaveTitle("codex-Thread saved");
+
+  await page.reload();
+  await expect(page.locator(".final-agent-message")).toContainText("Latest recent");
+  await expect(page).toHaveTitle("codex-Thread recent");
+  emit({ type: "thread_event", threadId: "recent", event: { method: "thread/name/updated", params: { threadName: "网页 <优化> & 测试" } } });
+  await expect(page).toHaveTitle("codex-网页 <优化> & 测试");
+  await expect(other).toHaveTitle("codex-Thread saved");
+  await page.getByRole("button", { name: "退出登录" }).click();
+  await expect(page).toHaveTitle("Codex Console");
+  expect(errors).toEqual([]);
+});
+
 test("typing during the first index request survives initial selection but not a thread switch", async ({ page }) => {
   const { releaseList } = await setup(page, { holdList: true });
   const input = page.locator(".composer textarea");
@@ -60,6 +94,7 @@ test("typing during the first index request survives initial selection but not a
 test("restores the last conversation while the sidebar list is still pending", async ({ page }) => {
   const { errors, releaseList, reads } = await setup(page, { saved: "saved", holdList: true });
   await expect(page.locator(".final-agent-message")).toHaveText(/Latest saved/);
+  await expect(page).toHaveTitle("codex-Thread saved");
   expect(reads).toContain("saved");
   releaseList(); await expect(page.locator(".thread-row")).toHaveCount(2);
   await expect(page.locator(".topbar-title")).toContainText("Thread saved");

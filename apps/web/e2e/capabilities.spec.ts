@@ -173,6 +173,7 @@ test("rename, fork, archived list and restore are wired", async ({ page }) => {
   await page.getByRole("button", { name: "线程操作", exact: true }).click();
   await page.getByLabel("线程名称", { exact: true }).fill("Renamed thread"); await page.getByRole("button", { name: "保存名称", exact: true }).click();
   await expect(page.locator(".topbar-title")).toContainText("Renamed thread");
+  await expect(page).toHaveTitle("codex-Renamed thread");
   await page.getByRole("button", { name: "线程操作", exact: true }).click(); await page.getByRole("button", { name: "创建对话分支", exact: true }).click();
   await expect(page.locator(".app-shell")).toBeVisible();
   await page.locator(".drawer-bottom").getByRole("button", { name: "归档", exact: true }).click(); await expect(page.locator(".drawer-section-label")).toContainText("归档线程");
