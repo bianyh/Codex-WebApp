@@ -565,3 +565,41 @@ for (const width of [390, 1440]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("background side chat reports recovery, survives switching tabs and restores failed drafts", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { panel, tab, errors, actions } = await open(page);
+  let posts = 0;
+  let data: Record<string, unknown> = { messages: [] };
+  await page.route("**/api/threads/capabilities/side-chat", async route => {
+    if (route.request().method() === "POST") {
+      const request = route.request().postDataJSON();
+      expect(request.background).toBe(true);
+      posts++;
+      data = { messages: [], pending: request.question, recovering: "timeout" };
+      await route.fulfill({ status: 202, json: { ok: true, data } });
+    } else await route.fulfill({ json: { ok: true, data } });
+  });
+  await tab("旁问");
+  const input = panel.getByLabel("旁问内容");
+  const send = panel.getByRole("button", { name: "发送旁问" });
+  await input.fill("阶段进度");
+  await send.click();
+  await expect(panel.getByRole("status")).toContainText("旁问超时");
+  await expect(send).toBeDisabled();
+  await panel.getByRole("button", { name: "任务", exact: true }).click();
+  data = { messages: [{ question: "阶段进度", answer: "已经完成", at: 1, recovered: true }] };
+  await panel.getByRole("button", { name: "旁问", exact: true }).click();
+  await expect(panel.locator(".side-log")).toContainText("已自动重试");
+  await expect(input).toBeEnabled();
+  await input.fill("还有多久");
+  await send.click();
+  await expect(send).toBeDisabled();
+  data = { messages: [], failure: { question: "还有多久", message: "旁问连接中断" } };
+  await expect(panel.getByRole("alert")).toContainText("旁问连接中断");
+  await expect(input).toHaveValue("还有多久");
+  await expect(send).toBeEnabled();
+  expect(posts).toBe(2);
+  expect(actions.some(a => ["start_turn", "steer_turn", "interrupt_turn"].includes(String(a.type)))).toBe(false);
+  expect(errors).toEqual([]);
+});

@@ -1190,9 +1190,14 @@ async function buildServer(): Promise<void> {
         if (!knownThreads.has(id) || archivedIds.has(id) || !server.connected)
           throw new Error("请先打开已连接的主会话");
         const state = runner.controls.get(id);
+        const snapshot = snapshots.get(id);
         // Never await inference inside the lock used by the primary turn.
         const result = await sideChats.ask(profile, id, server, input.data.question,
-          state?.turnId === server.activeTurnId(id) ? state?.overrides?.model : undefined);
+          state?.turnId === server.activeTurnId(id) ? state?.overrides?.model : undefined, {
+            background: input.data.background,
+            snapshot: snapshot && { ...snapshot, thread: publicThread(snapshot.thread), goalState: goalStates.get(id) },
+          });
+        if (result.pending) reply.code(202);
         return ok(request, result);
       } catch (error) {
         return reply.code(409).send(failure(request, "side_chat_failed", error instanceof Error ? error.message : "旁问失败"));

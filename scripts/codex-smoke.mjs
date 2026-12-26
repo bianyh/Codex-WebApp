@@ -43,6 +43,7 @@ const networkText = "network test " + randomUUID();
 let interruptNetwork = false;
 const liveText = "live settings " + randomUUID();
 const questionMarker = "side question " + randomUUID();
+const recoveryQuestion = questionMarker + " recovery";
 const stepGates = [Promise.withResolvers(), Promise.withResolvers()];
 const primaryCalls = [];
 const samples = [];
@@ -90,6 +91,10 @@ const provider = createServer(async (request, response) => {
   response.writeHead(200, { "content-type": "text/event-stream" });
   const event = (type, body) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...body })}\n\n`);
   event("response.created", { response: { id, status: "in_progress", output: [] } });
+  if (body.includes(recoveryQuestion) && !body.includes("主会话近期进展")) {
+    response.end();
+    return;
+  }
   if (toolStep) {
     const item = { id: "fc_" + requests, type: "function_call", name: "update_plan", call_id: "call_" + requests,
       arguments: JSON.stringify({ plan: [{ step: "progress-marker-" + toolStep, status: "in_progress" }] }) };
@@ -497,6 +502,22 @@ requires_openai_auth = false
   assert.ok(samples[1].includes(side1.messages[0].answer) && samples[1].includes("progress-marker-1"));
   assert.ok(!JSON.stringify(primaryCalls).includes(questionMarker));
   assert.deepEqual((await http(askUrl)).messages, side2.messages);
+  const accepted = await http(askUrl, "POST", { question: recoveryQuestion, background: true });
+  assert.equal(accepted.pending, recoveryQuestion);
+  const recovered = await until(async () => {
+    const value = await http(askUrl);
+    return !value.pending && value;
+  }, "isolated side-chat recovery");
+  assert.equal(recovered.failure, undefined);
+  assert.equal(recovered.messages.length, 3);
+  assert.equal(recovered.messages[2].recovered, true);
+  assert.equal(recovered.messages[2].sourceTurnId, liveTurn);
+  assert.ok(samples.at(-1).includes(liveText));
+  assert.ok(samples.at(-1).includes(side2.messages[1].answer));
+  assert.equal(JSON.parse(samples.at(-1)).model, changes.model);
+  assert.equal((await http(liveUrl)).thread.activeTurnId, liveTurn);
+  assert.ok(!JSON.stringify(primaryCalls).includes(questionMarker));
+  console.log("Side chat recovered after an incomplete stream without changing the active primary turn");
   await http(askUrl, "DELETE", {});
   assert.equal((await http(askUrl)).messages.length, 0);
   await http(settingsUrl, "PATCH", { turnId: liveTurn, changes: { serviceTier: "default", effort: "low" } });

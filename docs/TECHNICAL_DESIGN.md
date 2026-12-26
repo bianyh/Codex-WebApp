@@ -283,6 +283,8 @@ Goal 状态独立于 Turn。daemon 的认证 `GET/PATCH/DELETE /api/threads/:thr
 
 旁问使用已鉴权的 `/api/threads/:threadId/side-chat`。GET 读取、POST 提问、DELETE 清空本会话的独立问答。服务器在每次提问时读取当前轮次 ID，调用所属账号的 `thread/sample`，允许对执行中的轮次采样。问题附带最近约 48,000 字符以内的旁问历史，主线模型上下文由 Codex 在采样时提供。它不持续订阅未来进度。旁问使用同一账号的模型额度，不调用主任务的 `turn/start`、`turn/steer` 或 `turn/interrupt`，不占用主线程的发送锁。工具调用或来源轮次不匹配的结果不写入历史。文字问答按账号类型和会话分开，保存在本机数据目录的 `side-chat/` 下，文件权限为 0600。
 
+前端以 `background: true` 提交旁问，收到 202 后通过 GET 查询进度。每个会话同一时间只处理一个问题，切换标签或浏览器断开不会重发。Codex 0.177.4 的 `thread/sample` 在实测中约 30 秒超时。遇到采样超时或网络断流时，服务器自动用同一账号和模型启动一次隔离的临时只读会话，等待回答最多 180 秒。该会话在独立进程与临时目录中运行，不加载主线程。恢复时只提供近期可见对话、计划、目标、变更文件名与旁问历史，排除命令输出、推理、排队内容与附件。使用精简上下文的旁问会明确标注，此请求可能额外消耗额度。账号或轮次不匹配、认证失败、配额不足和限流均不触发这次重试。只将成功的回答写入历史，失败草稿在 Web 进程内暂存。重启 Web 会中止未完成的旁问。
+
 会话权限通过已鉴权的 `PATCH /api/threads/:threadId/permissions` 修改。只接受 `sandbox` 和 `approvalPolicy` 的有效枚举，未选字段保持不变。daemon 在该线程的操作锁内通过所属账号发送 `thread/settings/update`。沙箱使用 Codex 内置的 `:read-only`、`:workspace` 和 `:danger-full-access`，以便恢复会话时沿用设置。RPC 返回空对象后，必须核对 `thread/settings/updated` 的实际结果。权限变化作用于会话的后续轮次，含已排队的指令。不会替用户处理待审批项，不强制关闭外部写入者，不改变文件面板、独立命令窗口或其他会话的权限。
 
 实际运行设置来自 resume/start 响应、`thread/settings/updated` 与 `model/rerouted`；下一轮选择与运行模型分开展示。累计 token 和 `last` token / `modelContextWindow` 分开计算，缺数据不估造容量。MCP/Skills/已安装插件/Hooks 与账户配额使用只读 RPC 和字段白名单，排除凭据、账户 ID、原始命令与原始配置。MCP 状态翻页完整读取；不执行 OAuth、远程插件安装或账户配置修改。

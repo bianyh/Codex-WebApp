@@ -40,7 +40,12 @@ export type ModelOption = {
 export type ExecutionSettings = { model?: string; effort?: string; serviceTier?: string; mode?: "default" | "plan" };
 export type RuntimeSettings = ExecutionSettings & { modelProvider?: string; approvalPolicy?: string; sandbox?: string; reroutedFrom?: string; rerouteReason?: string };
 export type TokenUsage = { input?: number; output?: number; total?: number; cachedInput?: number; reasoningOutput?: number; last?: { input?: number; output?: number; total?: number; cachedInput?: number; reasoningOutput?: number }; modelContextWindow?: number };
-export type SideHistory = { messages: Array<{ question: string; answer: string; sourceTurnId: string; at: number }>; pending?: string };
+export type SideHistory = {
+  messages: Array<{ question: string; answer: string; sourceTurnId: string; at: number; recovered?: boolean }>;
+  pending?: string;
+  recovering?: "timeout" | "network";
+  failure?: { question: string; message: string };
+};
 export type QueueEntry = TurnInput & ExecutionSettings & { id: string; createdAt?: string };
 export type InventoryEntry = { id: string; name: string; status?: string; description?: string; path?: string; toolCount?: number };
 export type StatusSection = { available: boolean; error?: string; entries: InventoryEntry[] };

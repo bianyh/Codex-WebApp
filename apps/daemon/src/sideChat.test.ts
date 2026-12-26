@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { SideChats, sidePrompt, sideQuestion } from "./sideChat.js";
+import { recoveryReason, SideChats, sidePrompt, sideQuestion } from "./sideChat.js";
 import { liveUpdateSchema } from "./executionSettings.js";
 import { CodexProcess } from "./codex.js";
 
@@ -82,4 +82,73 @@ it("requires a real applied response and never auto-unloads legacy threads", asy
   expect(server.needsSwitchReload("t")).toBe(true);
   await expect(server.reloadForSwitching("t")).rejects.toThrow("空闲");
   expect(rpc.mock.calls.map(call => call[0])).toEqual(["turn/settings/update", "turn/settings/update"]);
+});
+
+const tlsError = "sample failed: stream error: IO error: peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof";
+const snapshot = {
+  thread: { id: "t", title: "Task", status: "running", profile: "official", activeTurnId: "live", runtimeSettings: { model: "original" } },
+  items: [
+    { id: "1", kind: "user", text: "original task" }, { id: "2", kind: "agent", text: "progress today" },
+    { id: "3", kind: "command", output: "private-output", command: "private-command" },
+    { id: "4", kind: "reasoning", text: "private-reasoning" },
+    { id: "5", kind: "user", queueId: "pending", text: "private-queue" },
+  ],
+  plan: [{ text: "plan step", completed: true }], pendingRequests: [],
+} satisfies import("./types.js").ThreadSnapshot;
+
+it.each([tlsError, "sample timed out", "sample failed: stream error: stream closed before response.completed"])(
+  "recovers once using same-profile visible context without steering the active task: %s", async message => {
+    const recover = vi.fn().mockResolvedValue("recovered");
+    const chats = new SideChats(dir, recover);
+    const source = {
+      controlsThread: () => true, activeTurnId: () => "live", conversationTurns: vi.fn(),
+      request: vi.fn().mockResolvedValueOnce({ text: "first answer", sourceTurnId: "live" })
+        .mockRejectedValueOnce(new Error(message)),
+    };
+    await chats.ask("official", "t", source, "first");
+    const result = await chats.ask("official", "t", source, "follow-up", "active-model", { snapshot });
+    expect(result.messages).toHaveLength(2);
+    expect(result.messages[1]).toMatchObject({ answer: "recovered", recovered: true });
+    expect((await new SideChats(dir).read("official", "t")).messages).toEqual(result.messages);
+    expect(source.request.mock.calls.map(args => args[0])).toEqual(["thread/sample", "thread/sample"]);
+    expect(recover).toHaveBeenCalledExactlyOnceWith("official", expect.objectContaining({ model: "active-model", modelProvider: "openai" }));
+    const prompt = recover.mock.calls[0]![1].prompt;
+    for (const text of ["first answer", "follow-up", "original task", "progress today", "plan step"]) expect(prompt).toContain(text);
+    expect(prompt).not.toContain("private-");
+  },
+);
+
+it("does not retry authentication, quota, certificate, cancellation or non-sample timeouts", async () => {
+  for (const message of ["sample failed: 429 " + tlsError, "sample failed: certificate expired " + tlsError,
+    "unauthorized", "sample cancelled", "RPC timeout: thread/read", "sample failed: quota exceeded"])
+    expect(recoveryReason(new Error(message))).toBeUndefined();
+  const recover = vi.fn();
+  const chats = new SideChats(dir, recover);
+  const source = { controlsThread: () => true, activeTurnId: () => "live", conversationTurns: vi.fn(),
+    request: vi.fn().mockRejectedValue(new Error("sample timed out")) };
+  await expect(chats.ask("api", "t", source, "q", undefined, { snapshot })).rejects.toThrow("sample timed out");
+  await expect(chats.ask("official", "other", source, "q", undefined, { snapshot })).rejects.toThrow("sample timed out");
+  expect(recover).not.toHaveBeenCalled();
+});
+
+it("reports background progress, retains a failed draft and never appends a partial answer", async () => {
+  let fail!: () => void;
+  const recover = vi.fn(() => new Promise<string>((_, reject) => { fail = () => reject(new Error(tlsError)); }));
+  const chats = new SideChats(dir, recover);
+  const source = { controlsThread: () => true, activeTurnId: () => "live", conversationTurns: vi.fn(),
+    request: vi.fn().mockRejectedValueOnce(new Error("sample timed out")).mockResolvedValue({ text: "reply", sourceTurnId: "live" }) };
+  const opts = { snapshot, background: true };
+  await chats.ask("official", "t", source, "draft", undefined, opts);
+  await vi.waitFor(() => expect(recover).toHaveBeenCalledTimes(1));
+  expect(await chats.read("official", "t")).toMatchObject({ pending: "draft", recovering: "timeout" });
+  await expect(chats.ask("official", "t", source, "again", undefined, opts)).rejects.toThrow("已有旁问");
+  fail();
+  await vi.waitFor(() => expect(chats.busy).toBe(0));
+  const result = await chats.read("official", "t");
+  expect(result.messages).toHaveLength(0);
+  expect(result.failure?.question).toBe("draft");
+  expect(result.failure?.message).toContain("连接中断");
+  expect(recover).toHaveBeenCalledTimes(1);
+  await chats.ask("official", "t", source, "draft");
+  expect((await chats.read("official", "t")).failure).toBeUndefined();
 });
