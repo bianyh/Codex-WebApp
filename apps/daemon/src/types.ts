@@ -69,6 +69,7 @@ export type TimelineItem = {
   id: string;
   turnId?: string;
   deferredProcess?: boolean;
+  linkedProcess?: boolean;
   deferredProcessCursor?: string;
   recentProcessState?: "loading" | "failed";
   queueId?: string;
@@ -113,6 +114,7 @@ export type PendingRequest = {
 };
 
 export type ThreadSnapshot = {
+  lastTurnStatus?: ThreadStatus;
   thread: ThreadSummary;
   historyDetail?: "summary";
   items: TimelineItem[];
@@ -148,6 +150,9 @@ export type Subagent = {
   status?: string; message?: string; archived?: boolean;
 };
 export type SubagentPreview = Subagent & {
+  items?: TimelineItem[];
+  cwd?: string;
+  paginated?: boolean;
   progress?: string; error?: string; partial?: boolean;
   actions: { label: string; status?: string }[];
 };

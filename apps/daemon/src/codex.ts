@@ -13,7 +13,7 @@ import { permissionsFromRuntime, type PermissionUpdate } from "./permissions.js"
 import { isWindows, resolveCommandForSpawn, terminateProcessTree } from "./platform.js";
 import type { ExecutionSettings, RuntimeSettings } from "./types.js";
 import { threadForkSchema, type ThreadForkInput } from "./threadFork.js";
-import { applyDelayedPreview } from "./processHistory.js";
+import { applyDelayedPreview, legacyProcessPage } from "./processHistory.js";
 
 type RpcResponse = { oversized?: boolean; id?: string | number; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
 type RpcNotification = { method: string; id?: string | number; params?: Record<string, unknown> };
@@ -202,7 +202,9 @@ function snapshotFromRaw(raw: Record<string, unknown>): ThreadSnapshot {
       else changedFiles.push({ path: change.path, status: typeof kind === "string" ? kind : undefined });
     }
   }
-  return { thread: summary, items, pendingRequests: [], changedFiles, plan: [], diff: "" };
+  const status = turns.at(-1)?.status;
+  const lastTurnStatus = status === "inProgress" ? "running" : statusFromRaw(status);
+  return { thread: summary, items, pendingRequests: [], changedFiles, plan: [], diff: "", lastTurnStatus };
 }
 
 export function planFromRaw(value: unknown): NonNullable<ThreadSnapshot["plan"]> {
@@ -567,8 +569,10 @@ export class CodexProcess {
     return models;
   }
 
-  async readPreview(threadId: string, onDelayed?: DelayedPreview): Promise<ThreadSnapshot> {
-    const raw = await this.readThreadMetadata(threadId);
+  async readPreview(threadId: string, onDelayed?: DelayedPreview, options?: {
+    metadata: Record<string, unknown>; includeCompletedTail: boolean;
+  }): Promise<ThreadSnapshot> {
+    const raw = options?.metadata ?? await this.readThreadMetadata(threadId);
     if (raw.historyMode !== "paginated") return this.readThread(threadId, raw);
     const turns = await this.readHistoryPages(threadId, "summary");
     const owned = this.activeTurnId(threadId);
@@ -617,7 +621,7 @@ export class CodexProcess {
       snapshot.pendingRequests = this.getPendingRequests(threadId);
       return snapshot;
     };
-    if (!latest || typeof turnId !== "string" || (latest.status === "completed" && !owned)) return preview();
+    if (!latest || typeof turnId !== "string" || (latest.status === "completed" && !owned && !options?.includeCompletedTail)) return preview();
 
     // 500 ms is the first-paint budget, not the RPC deadline. Keep the same
     // bounded request alive and publish it when ready instead of retrying it.
@@ -669,6 +673,16 @@ export class CodexProcess {
       items.push({ ...item, turnId });
     }
     return { items: older ? items.reverse() : items, nextCursor: page.nextCursor ?? null };
+  }
+
+  // Read the original history without resuming it or taking thread ownership.
+  async linkedProcessPage(threadId: string, turnId: string, cursor?: string, older = false) {
+    const metadata = await this.readThreadMetadata(threadId);
+    if (metadata.id !== threadId) throw new Error("原会话不匹配");
+    if (metadata.historyMode === "paginated") return this.processPage(threadId, turnId, cursor, older);
+    const snapshot = await this.readThread(threadId, metadata);
+    if (snapshot.thread.id !== threadId) throw new Error("原会话不匹配");
+    return legacyProcessPage(snapshot, turnId, cursor, older);
   }
 
   async readThread(threadId: string, metadata?: Record<string, unknown>): Promise<ThreadSnapshot> {

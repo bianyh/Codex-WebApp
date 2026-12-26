@@ -10,6 +10,7 @@ import { CodexProcess, notifyListeners, summaryFromRaw, type DelayedPreview } fr
 import type { CodexProfile, DeviceLogin, ProfileStatus, ThreadSnapshot, ThreadSummary, ConsoleEvent } from "./types.js";
 import type { ThreadForkInput } from "./threadFork.js";
 import { withConversationTranscript, type ContinuationInput } from "./profileContinuation.js";
+import { attachProcessLinks, inheritProcessLinks, readProcessLinks } from "./processLinks.js";
 import { permissionsFromRuntime } from "./permissions.js";
 import { isWindows, sameHostPath } from "./platform.js";
 import { resolveServerDirectory } from "./serverDirectory.js";
@@ -265,7 +266,18 @@ export class CodexProfiles {
 
   private snapshot(value: ThreadSnapshot, profile: CodexProfile) {
     value.thread = this.remember(value.thread, profile);
-    return value;
+    return attachProcessLinks(value, profile);
+  }
+
+  async processPage(threadId: string, turnId: string, cursor?: string, older = false) {
+    const server = await this.resolve(threadId);
+    const links = await readProcessLinks({ profile: this.profileForThread(threadId), threadId });
+    const ref = links.get(turnId);
+    if (!ref) return server.processPage(threadId, turnId, cursor, older);
+    if (ref.profile === "official" && !this.configured) throw new Error("官方账号未配置");
+    const page = await this[ref.profile].linkedProcessPage(ref.threadId, ref.turnId, cursor, older);
+    // Legacy item IDs can be simple counters, shared by unrelated threads.
+    return { ...page, items: page.items.map(item => ({ ...item, id: `linked-${turnId}-${item.id}`, turnId })) };
   }
 
   async readPreview(id: string, onDelayed?: DelayedPreview) {
@@ -290,7 +302,10 @@ export class CodexProfiles {
 
   async forkThread(id: string, input: ThreadForkInput) {
     const server = await this.resolve(id);
-    return this.snapshot(await server.forkThread(id, input), this.profileForThread(id));
+    const profile = this.profileForThread(id);
+    const result = await server.forkThread(id, input);
+    result.thread = this.remember(result.thread, profile);
+    return inheritProcessLinks(result, profile, { profile, threadId: id });
   }
 
   async continueThread(id: string, { profile, model, recentTurns }: ContinuationInput) {
@@ -312,16 +327,21 @@ export class CodexProfiles {
     }
     const { sandbox, approvalPolicy } = permissionsFromRuntime(settings);
     if (!sandbox || !approvalPolicy) throw new Error("无法继承原会话权限，请先在会话权限中确认沙箱和审批策略");
-    const result = await withConversationTranscript(config.dataDir, cwd, turns, owner.version, (transcript) =>
-      target.forkFromTranscript(transcript, cwd, model, { sandbox, approvalPolicy }));
-    if (result.thread.id === id || !result.items.length) throw new Error("目标账号未能恢复问答，原会话仍保留");
-    return this.snapshot(result, profile);
+    return withConversationTranscript(config.dataDir, cwd, turns, owner.version, async (transcript, sourceTurns) => {
+      const result = await target.forkFromTranscript(transcript, cwd, model, { sandbox, approvalPolicy });
+      if (result.thread.id === id || !result.items.length) throw new Error("目标账号未能恢复问答，原会话仍保留");
+      result.thread = this.remember(result.thread, profile);
+      return inheritProcessLinks(result, profile, { profile: this.profileForThread(id), threadId: id }, sourceTurns);
+    });
   }
 
   async rollbackLastTurn(id: string) {
     const profile = this.profileForThread(id);
     await this.requireLogin(profile);
-    return this.snapshot(await this[profile].rollbackLastTurn(id), profile);
+    const result = await this[profile].rollbackLastTurn(id);
+    if (result.thread.id === id) return this.snapshot(result, profile);
+    result.thread = this.remember(result.thread, profile);
+    return inheritProcessLinks(result, profile, { profile, threadId: id });
   }
 
   async respond(threadId: string, requestId: string | number, response: unknown) {

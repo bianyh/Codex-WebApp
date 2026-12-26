@@ -16,13 +16,12 @@ export type ContinuationInput = z.infer<typeof continuationSchema>;
 // A paginated rollout can reference ancestors in the source profile's database.
 // Give thread/fork a self-contained transcript instead. Never copy a provider's
 // session metadata, reasoning, tool payloads, or encrypted response items.
-function transcriptTurn(value: unknown, fallbackTime: string): string {
+function transcriptTurn(value: unknown, fallbackTime: string, turnId: string): string {
   const turn = record(value);
   if (turn.status === "inProgress") throw new Error("请先结束正在执行的任务");
   const items = Array.isArray(turn.items) ? turn.items.map(record) : [];
   const started = timestampToIso(turn.startedAt) ?? fallbackTime;
   const ended = timestampToIso(turn.completedAt) ?? started;
-  const turnId = randomUUID();
   const line = (timestamp: string, type: string, payload: unknown) =>
     JSON.stringify({ timestamp, type, payload }) + "\n";
   let body = "";
@@ -52,11 +51,13 @@ function transcriptTurn(value: unknown, fallbackTime: string): string {
 
 export async function withConversationTranscript<T>(
   dataDir: string, cwd: string, turns: unknown[], version: string,
-  consume: (source: { threadId: string; path: string }) => Promise<T>,
+  consume: (source: { threadId: string; path: string }, sourceTurns: Map<string, string>) => Promise<T>,
 ): Promise<T> {
   const parent = await resolveServerDirectory(dataDir, process.cwd());
   const dir = await mkdtemp(path.join(parent, "continuation-"));
   const threadId = randomUUID();
+  // Keep the association out of both the transcript and the fork RPC.
+  const sourceTurns = new Map<string, string>();
   const timestamp = new Date().toISOString();
   try {
     const filename = path.join(dir, `rollout-${timestamp.slice(0, 19).replaceAll(":", "-")}-${threadId}.jsonl`);
@@ -67,13 +68,16 @@ export async function withConversationTranscript<T>(
       } }) + "\n");
       let written = false;
       for (const turn of turns) {
-        const text = transcriptTurn(turn, timestamp);
+        const turnId = randomUUID();
+        const text = transcriptTurn(turn, timestamp, turnId);
         if (!text) continue;
+        const original = record(turn).id;
+        if (typeof original === "string" && original) sourceTurns.set(turnId, original);
         await file.writeFile(text);
         written = true;
       }
       if (!written) throw new Error("没有可用于续聊的问答，请先在原会话发送消息");
     } finally { await file.close(); }
-    return await consume({ threadId, path: filename });
+    return await consume({ threadId, path: filename }, sourceTurns);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }

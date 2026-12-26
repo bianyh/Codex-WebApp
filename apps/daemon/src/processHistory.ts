@@ -1,4 +1,5 @@
 import { open, realpath } from "node:fs/promises";
+import { CodexJsonlReader } from "./codexJsonl.js";
 import type { ThreadSnapshot, TimelineItem } from "./types.js";
 
 function processItem(item: TimelineItem) {
@@ -72,42 +73,75 @@ function insertMissing(snapshot: ThreadSnapshot, groups: Map<string, TimelineIte
   });
 }
 
-// Legacy thread/read can omit custom tools entirely. Read only a bounded tail
-// of the server-provided rollout, and expose names/times, never raw tool
-// arguments, encrypted reasoning, or private response payloads.
-export async function restoreToolHistory(snapshot: ThreadSnapshot) {
+// Legacy Codex cannot page by turn. Scope the native read to the requested
+// turn before recovering omitted tool names and paging the public details.
+export async function legacyProcessPage(snapshot: ThreadSnapshot, turnId: string, cursor?: string, older = false) {
+  const offset = cursor === undefined ? 0 : /^legacy:\d+$/.test(cursor) ? Number(cursor.slice(7)) : NaN;
+  if (!Number.isSafeInteger(offset)) throw new Error("无效的执行过程分页");
+  const scoped = { ...snapshot, items: snapshot.items.filter(item => item.turnId === turnId) };
+  if (!scoped.items.length) throw new Error("原轮次已不存在");
+  await restoreToolHistory(scoped, turnId).catch(() => {});
+  const items = scoped.items.filter(item => processItem(item) && (item.kind !== "reasoning" || item.text?.trim()));
+  const end = Math.min(items.length, offset + 60);
+  if (offset > end) throw new Error("执行过程分页已失效");
+  return {
+    items: older ? items.slice(items.length - end, items.length - offset) : items.slice(offset, end),
+    nextCursor: end < items.length ? "legacy:" + end : null,
+  };
+}
+
+// Initial previews read only a bounded tail. An explicit request can reach
+// older turns using bounded frames. Expose names/times, never raw arguments,
+// encrypted reasoning or private response payloads.
+export async function restoreToolHistory(snapshot: ThreadSnapshot, requestedTurn?: string) {
   const path = snapshot.thread.rolloutPath;
   if (!path || !path.endsWith(".jsonl")) return;
   const missing = new Set(snapshot.items.map(item => item.turnId).filter(Boolean));
-  for (const item of snapshot.items) if (processItem(item) && item.kind !== "agent" && item.kind !== "reasoning") missing.delete(item.turnId);
+  // A plan or compaction is not evidence that Codex included the tools.
+  for (const item of snapshot.items) {
+    if (item.kind === "command" || item.kind === "file_change" || item.kind === "mcp") missing.delete(item.turnId);
+  }
   if (!missing.size) return;
   const file = await open(await realpath(path), "r");
   try {
     const stat = await file.stat();
     if (!stat.isFile()) return;
-    const size = Math.min(stat.size, 8 * 1024 * 1024);
-    const buffer = Buffer.alloc(size);
-    const { bytesRead } = await file.read(buffer, 0, size, stat.size - size);
+    const limit = 8 * 1024 * 1024;
+    let offset = requestedTurn ? 0 : Math.max(0, stat.size - limit);
+    let done = false;
     const groups = new Map<string, TimelineItem[]>();
     let turnId: string | undefined;
     const seen = new Map<string, TimelineItem>();
-    for (const line of buffer.toString("utf8", 0, bytesRead).split("\n")) {
-      if (!line.includes('"task_started"') && !line.includes('tool_call') && !line.includes('function_call')) continue;
+    // Legacy item timestamps can all be the turn start. Use matching public
+    // messages as anchors, without importing any message text from the log.
+    const agents = requestedTurn ? snapshot.items.filter(item => item.kind === "agent") : [];
+    let nextAgent = 0;
+    const before = new Map<TimelineItem, TimelineItem[]>();
+    const reader = new CodexJsonlReader(line => {
+      if (done || (!line.includes('"task_started"') && !line.includes('tool_call') && !line.includes('function_call')
+        && !(requestedTurn && turnId && line.includes('"agent_message"')))) return;
       let row;
-      try { row = JSON.parse(line); } catch { continue; }
+      try { row = JSON.parse(line); } catch { return; }
       const call = row?.payload;
       if (row?.type === "event_msg" && call?.type === "task_started") {
+        if (requestedTurn && turnId === requestedTurn) { done = true; return; }
         turnId = typeof call.turn_id === "string" && missing.has(call.turn_id) ? call.turn_id : undefined;
+      } else if (requestedTurn && turnId && row?.type === "event_msg" && call?.type === "agent_message") {
+        const agent = agents[nextAgent];
+        if (!agent || !agent.text || agent.text !== call.message) return;
+        nextAgent++;
+        const pending = groups.get(turnId);
+        if (pending) { before.set(agent, pending); groups.delete(turnId); }
       } else if (turnId && row?.type === "response_item" && (call?.type === "custom_tool_call_output" || call?.type === "function_call_output")) {
         const item = seen.get(call.call_id);
-        if (!item || item.turnId !== turnId) continue;
+        if (!item || item.turnId !== turnId) return;
         item.status = "已返回";
         const start = Date.parse(item.createdAt ?? ""), end = Date.parse(row.timestamp);
         if (end >= start) item.durationMs = end - start;
         item.text = "工具已返回结果 · " + (item.createdAt ? new Date(start).toLocaleString("zh-CN") : "时间未知");
       } else if (turnId && row?.type === "response_item" && (call?.type === "custom_tool_call" || call?.type === "function_call") &&
         typeof call.name === "string" && typeof call.call_id === "string") {
-        if (seen.has(call.call_id)) continue;
+        if (seen.has(call.call_id)) return;
 
         if (!groups.has(turnId)) groups.set(turnId, []);
         const item: TimelineItem = { id: "rollout-tool-" + call.call_id, turnId, kind: "mcp", title: call.name.slice(0, 120),
@@ -115,7 +149,16 @@ export async function restoreToolHistory(snapshot: ThreadSnapshot) {
         seen.set(call.call_id, item);
         groups.get(turnId)!.push(item);
       }
+    }, () => {}, limit);
+    const buffer = Buffer.allocUnsafe(256 * 1024);
+    while (!done && offset < stat.size) {
+      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, stat.size - offset), offset);
+      if (!bytesRead) break;
+      reader.write(buffer.subarray(0, bytesRead));
+      offset += bytesRead;
     }
+    reader.write(Buffer.from("\n"));
+    if (before.size) snapshot.items = snapshot.items.flatMap(item => [...before.get(item) ?? [], item]);
     insertMissing(snapshot, groups);
   } finally { await file.close(); }
 }

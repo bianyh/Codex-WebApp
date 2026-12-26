@@ -23,6 +23,7 @@ import rehypeKatex from "rehype-katex";
 import {
   SlidersHorizontal,
   Activity,
+  Bot,
   Archive,
   ArrowDown,
   ArrowRightLeft,
@@ -513,7 +514,7 @@ const StaticMarkdown = memo(function StaticMarkdown({ text, preview }: { text: s
 });
 
 type ToggleReply = (id: string, button: HTMLButtonElement) => void;
-type TimelineItemProps = { folded?: boolean; onToggleReply?: ToggleReply; item: Item; cwd?: string; isLastUser?: boolean; editable?: boolean; editUnavailableReason?: string; onEdit?: (item: Item) => void; onOpenFile?: (entry: FsEntry) => void; onBranch?: (item: Item) => void; branchDisabledReason?: string };
+type TimelineItemProps = { isTask?: boolean; folded?: boolean; onToggleReply?: ToggleReply; item: Item; cwd?: string; isLastUser?: boolean; editable?: boolean; editUnavailableReason?: string; onEdit?: (item: Item) => void; onOpenFile?: (entry: FsEntry) => void; onBranch?: (item: Item) => void; branchDisabledReason?: string };
 
 const TimelineItem = memo(function TimelineItem(props: TimelineItemProps) {
   return <ErrorBoundary resetKey={props.item} fallback={<div className="timeline-card">这条消息无法显示</div>}>
@@ -521,17 +522,17 @@ const TimelineItem = memo(function TimelineItem(props: TimelineItemProps) {
   </ErrorBoundary>;
 });
 
-function TimelineItemContent({ folded, onToggleReply, item, cwd, isLastUser = false, editable = false, editUnavailableReason, onEdit, onOpenFile, onBranch, branchDisabledReason }: TimelineItemProps) {
+function TimelineItemContent({ isTask, folded, onToggleReply, item, cwd, isLastUser = false, editable = false, editUnavailableReason, onEdit, onOpenFile, onBranch, branchDisabledReason }: TimelineItemProps) {
   const replyBody = useRef<HTMLDivElement>(null);
   const branchButton = onBranch && !item.queueId && !item.id.startsWith("local-user-") && <button type="button" className="message-branch-button" disabled={Boolean(branchDisabledReason) || !item.turnId} onClick={() => onBranch(item)} title={branchDisabledReason ?? (!item.turnId ? "请刷新对话以读取分支位置" : "从这轮对话创建新分支")} aria-label="从这里创建分支"><GitBranch size={14} /></button>;
   if (["agents", "search", "image", "review", "sleep", "compaction"].includes(item.kind)) return <StructuredItem item={item} cwd={cwd} onOpenFile={onOpenFile} />;
   if (item.kind === "user")
     return (
       <article className="message user-message" data-user-message="true" data-item-id={item.id}>
-        <div className="avatar user-avatar">你</div>
+        <div className="avatar user-avatar">{isTask ? <Bot size={15} /> : "你"}</div>
         <div className="message-body">
           <div className="message-meta">
-            你 <span>{itemTimestamp(item)}</span>
+            {isTask ? "任务" : "你"} <span>{itemTimestamp(item)}</span>
             {item.queueId && <span className="queued-message-label">待执行指令</span>}
             {isLastUser && (
               <button className="message-edit-button" disabled={!editable} onClick={() => onEdit?.(item)} title={editable ? "编辑并重新发送最近消息" : editUnavailableReason} aria-label="编辑并重新发送最近消息">
@@ -693,8 +694,8 @@ const ProcessGroup = memo(function ProcessGroup({
   );
 });
 
-function DeferredProcess({ threadId, turnId, olderCursor, recentState, visibleIds, cwd, onOpenFile }: {
-  threadId: string; turnId: string; olderCursor?: string; recentState?: Item["recentProcessState"];
+function DeferredProcess({ parentThreadId, threadId, turnId, linked, olderCursor, recentState, visibleIds, cwd, onOpenFile }: {
+  parentThreadId?: string; threadId: string; turnId: string; linked?: boolean; olderCursor?: string; recentState?: Item["recentProcessState"];
   visibleIds: Set<string>; cwd?: string; onOpenFile?: (entry: FsEntry) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -707,9 +708,11 @@ function DeferredProcess({ threadId, turnId, olderCursor, recentState, visibleId
     setBusy(true);
     setFailed(false);
     try {
-      const path = "/api/threads/" + encodeURIComponent(threadId) + "/process/" + encodeURIComponent(turnId);
+      const path = parentThreadId
+        ? "/api/threads/" + encodeURIComponent(parentThreadId) + "/subagents/" + encodeURIComponent(threadId) + "?turnId=" + encodeURIComponent(turnId)
+        : "/api/threads/" + encodeURIComponent(threadId) + "/process/" + encodeURIComponent(turnId) + "?direction=older";
       const from = cursor ?? olderCursor;
-      const query = "?direction=older" + (from ? "&cursor=" + encodeURIComponent(from) : "");
+      const query = from ? "&cursor=" + encodeURIComponent(from) : "";
       const page = await api<{ items: Item[]; nextCursor: string | null }>(path + query);
       if (!Array.isArray(page.items)) throw new Error();
       setItems(old => [...page.items, ...old]);
@@ -724,6 +727,7 @@ function DeferredProcess({ threadId, turnId, olderCursor, recentState, visibleId
       setOpen(!open);
     }}><Activity size={15}/>{open ? "收起" : recentState === "failed" && !items.length ? "重新读取最新" : "展开"}{olderCursor ? "更早的执行过程" : "执行过程"}<ChevronsDownUp className="process-group-icon" size={15}/></button>
     {open && <div className="process-group-items">
+      {linked && <small className="muted">{failed ? "原会话的执行记录暂时不可用" : "来自原会话 · 仅供查看，不加入当前模型上下文"}</small>}
       {busy ? <p>正在读取执行明细…</p> : failed ? <button className="secondary-button" onClick={load}>读取失败，重试</button>
         : cursor ? <button className="secondary-button" onClick={load}>加载更多执行明细</button>
         : !items.length && <p>本轮没有可展示的执行明细</p>}
@@ -734,7 +738,7 @@ function DeferredProcess({ threadId, turnId, olderCursor, recentState, visibleId
 
 const TimelineSegments = memo(function TimelineSegments({
   replyFolds, onToggleReply,
-  threadId,
+  parentThreadId, threadId,
   items,
   cwd,
   isRunning,
@@ -750,6 +754,7 @@ const TimelineSegments = memo(function TimelineSegments({
 }: {
   replyFolds: Map<string, boolean>;
   onToggleReply: ToggleReply;
+  parentThreadId?: string;
   threadId: string;
   items: Item[];
   cwd?: string;
@@ -759,9 +764,9 @@ const TimelineSegments = memo(function TimelineSegments({
   lastUserItem?: Item;
   canEditLastMessage: boolean;
   editUnavailableReason: string;
-  onEdit: (item: Item) => void;
+  onEdit?: (item: Item) => void;
   onOpenFile?: (entry: FsEntry) => void;
-  onBranch: (item: Item) => void;
+  onBranch?: (item: Item) => void;
   branchDisabledReason?: string;
 }) {
   const segments = useMemo(() => segmentTimeline(items), [items]);
@@ -779,7 +784,8 @@ const TimelineSegments = memo(function TimelineSegments({
             cwd={cwd}
             folded={replyFolds.get(item.id)}
             onToggleReply={onToggleReply}
-            isLastUser={item.id === lastUserItem?.id}
+            isTask={Boolean(parentThreadId)}
+            isLastUser={Boolean(onEdit) && item.id === lastUserItem?.id}
             editable={item.id === lastUserItem?.id && !isRunning && canEditLastMessage}
             editUnavailableReason={isRunning ? "请先中止当前运行" : editUnavailableReason}
             onEdit={onEdit}
@@ -788,7 +794,7 @@ const TimelineSegments = memo(function TimelineSegments({
             branchDisabledReason={branchDisabledReason}
           />,
           item.deferredProcess && item.turnId && <DeferredProcess key={threadId + ":" + item.turnId + ":" + (item.deferredProcessCursor ?? "")}
-            threadId={threadId} turnId={item.turnId} olderCursor={item.deferredProcessCursor} recentState={item.recentProcessState}
+            parentThreadId={parentThreadId} threadId={threadId} turnId={item.turnId} linked={item.linkedProcess} olderCursor={item.deferredProcessCursor} recentState={item.recentProcessState}
             visibleIds={visibleIds} cwd={cwd} onOpenFile={onOpenFile} />
         ]);
       })}
@@ -800,7 +806,7 @@ type TimelineProps = Omit<React.ComponentProps<typeof TimelineSegments>,
   "lastUserItem" | "processExpanded" | "onToggleProcess" | "replyFolds" | "onToggleReply"> & {
   summary: boolean;
   paginated: boolean;
-  followSend: React.RefObject<(() => void) | null>;
+  followSend?: React.RefObject<(() => void) | null>;
 };
 
 // Mounted with the thread id as key. Navigation, folding and scroll events stay
@@ -834,7 +840,7 @@ const ConversationTimeline = memo(function ConversationTimeline({ items, summary
   const processKey = "process-expanded:" + props.threadId;
   const [processSetting, setProcessSetting] = useState(() => sessionStorage.getItem(processKey));
   const processExpanded = processSetting === null
-    ? props.isRunning && (paginated || items.length <= AUTO_EXPAND_PROCESS_LIMIT)
+    ? (props.isRunning || Boolean(props.parentThreadId)) && (paginated || items.length <= AUTO_EXPAND_PROCESS_LIMIT)
     : processSetting === "true";
   const toggleProcess = useCallback(() => {
     sessionStorage.setItem(processKey, String(!processExpanded));
@@ -2265,7 +2271,13 @@ function App() {
           </button>}
           {snapshot && <Subagents key={snapshot.thread.id} threadId={snapshot.thread.id}
             items={snapshot.items} api={api} active={turnIsActive}
-            renderText={text => <MessageMarkdown text={text} cwd={snapshot.thread.cwd} />} />}
+            renderText={text => <MessageMarkdown text={text} cwd={snapshot.thread.cwd} />}
+            renderTimeline={(view, onOpenFile) => <MermaidTheme value={theme}>
+              <ConversationTimeline key={view.id} items={view.items!} threadId={view.id}
+                parentThreadId={snapshot.thread.id} cwd={view.cwd ?? snapshot.thread.cwd}
+                summary={false} paginated={Boolean(view.paginated)} isRunning={view.status === "running"}
+                canEditLastMessage={false} editUnavailableReason="" onOpenFile={onOpenFile} />
+            </MermaidTheme>} />}
           <span className="meta-divider" />
           <span title="Codex 当前运行模型">{snapshot?.thread.runtimeSettings?.model ?? snapshot?.thread.model ?? currentModelLabel}</span>
           {snapshot?.thread.runtimeSettings?.effort && <span>{snapshot.thread.runtimeSettings.effort}</span>}

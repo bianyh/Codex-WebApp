@@ -387,3 +387,68 @@ for (const width of [390, 1440]) {
     expect(errors).toEqual([]);
   });
 }
+
+for (const width of [390, 1440]) {
+  test(`worker history uses the read-only conversation timeline at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { errors, actions } = await open(page, true);
+    let calls = 0;
+    let pages = 0;
+    await page.route("**/api/fs/content?*", route => route.fulfill({ json: { ok: true,
+      data: width === 390 ? { kind: "markdown", content: "**Result**" } : {},
+    } }));
+    await page.route("**/subagents/ada?*", route => {
+      const query = new URL(route.request().url()).searchParams;
+      if (query.get("turnId") === "old") {
+        pages++;
+        return route.fulfill({ json: { ok: true, data: { items: [
+          { id: "plan", turnId: "old", kind: "plan", text: "Read the spec" },
+        ], nextCursor: null } } });
+      }
+      expect(query.get("timeline")).toBe("1");
+      calls++;
+      return route.fulfill({ json: { ok: true, data: { id: "ada", cwd: "/tmp", paginated: true, status: "running", items: [
+        { id: "first", kind: "user", text: "Initial task", turnId: "old", deferredProcess: true },
+        { id: "u", kind: "user", text: "Task **two**", turnId: "new" },
+        { id: "progress", kind: "agent", status: "commentary", text: "Checking **tests**", turnId: "new" },
+        { id: "cmd", kind: "command", command: "npm test", output: "all passed", exitCode: 0, durationMs: 1250, turnId: "new" },
+        { id: "diff", kind: "file_change", path: "result.md", diff: "+done", turnId: "new" },
+        { id: "final", kind: "agent", status: "final_answer", text: "**Done** [report](/tmp/result.md) " + calls, turnId: "new" },
+      ] } } });
+    });
+    const trigger = page.getByRole("button", { name: "查看子智能体" });
+    await expect(trigger).toContainText("2");
+    await trigger.click();
+    const panel = page.getByRole("dialog", { name: "子智能体", exact: true });
+    await expect(panel.locator(".user-message")).toHaveCount(2);
+    await expect(panel.locator(".user-message").last()).toContainText("任务");
+    await expect(panel.locator(".message-edit-button,.message-branch-button")).toHaveCount(0);
+    await expect(panel.locator(".process-agent-message strong")).toHaveText("tests");
+    await panel.locator(".command-card summary").click();
+    await expect(panel.locator(".command-output")).toHaveText("all passed");
+    await expect(panel.locator(".tool-metadata")).toContainText("1.25");
+    await panel.locator(".file-card summary").click();
+    await expect(panel.locator(".diff-preview")).toHaveText("+done");
+    await expect(panel.locator(".final-agent-message strong")).toHaveText("Done");
+    expect(pages).toBe(0);
+    await panel.getByRole("button", { name: "展开执行过程" }).click();
+    await expect(panel.getByText("Read the spec")).toHaveCount(1);
+    const previous = calls;
+    await panel.getByRole("button", { name: "刷新子智能体" }).click();
+    await expect.poll(() => calls).toBeGreaterThan(previous);
+    await expect(panel.locator(".command-output")).toBeVisible();
+    await expect(panel.getByText("Read the spec")).toHaveCount(1);
+    expect(pages).toBe(1);
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await panel.getByText("report", { exact: true }).click();
+    await expect(panel.locator(".preview-overlay")).toBeVisible();
+    if (width === 390) await expect(panel.locator(".markdown-preview strong")).toHaveText("Result");
+    else await expect(panel.locator(".preview-error")).toHaveText("服务器未返回可预览的文本");
+    await page.keyboard.press("Escape");
+    await expect(panel.locator(".preview-overlay")).not.toBeVisible();
+    await expect(panel).toBeVisible();
+    await page.keyboard.press("Escape");
+    expect(actions.filter(a => a.type === "subscribe_thread").every(a => a.threadId === thread.id)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+}

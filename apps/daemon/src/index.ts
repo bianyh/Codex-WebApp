@@ -1,4 +1,4 @@
-import { listSubagents, previewSubagent } from "./subagents.js";
+import { listSubagents, previewSubagent, subagentProcessPage, subagentTimeline } from "./subagents.js";
 import { searchInput } from "./searchTypes.js";
 import { assistantInput, suggestSearch } from "./searchAssistant.js";
 import path from "node:path";
@@ -994,11 +994,15 @@ async function buildServer(): Promise<void> {
       return ok(request, await listSubagents(await codex.resolve(threadId), threadId));
     } catch { return reply.code(503).send(failure(request, "subagents_unavailable", "子智能体列表暂不可用", true)); }
   });
-  daemon.get<{ Params: { threadId: string; childId: string } }>("/api/threads/:threadId/subagents/:childId", async (request, reply) => {
+  daemon.get<{ Params: { threadId: string; childId: string }; Querystring: { timeline?: string; turnId?: string; cursor?: string } }>("/api/threads/:threadId/subagents/:childId", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     const { threadId, childId } = request.params;
     try {
-      return ok(request, await previewSubagent(await codex.resolve(threadId), threadId, childId));
+      const server = await codex.resolve(threadId);
+      const { timeline, turnId, cursor } = request.query;
+      if (turnId) return ok(request, await subagentProcessPage(server, threadId, childId, turnId, cursor));
+      if (timeline === "1") return ok(request, await subagentTimeline(server, threadId, childId));
+      return ok(request, await previewSubagent(server, threadId, childId));
     } catch { return reply.code(503).send(failure(request, "subagent_unavailable", "暂时无法读取该子智能体的记录", true)); }
   });
   daemon.get<{ Params: { threadId: string; turnId: string }; Querystring: { cursor?: string; direction?: string } }>(
@@ -1006,8 +1010,7 @@ async function buildServer(): Promise<void> {
       if (!(await requireAuth(request, reply))) return;
       const { threadId, turnId } = request.params;
       try {
-        const server = await codex.resolve(threadId);
-        return ok(request, await server.processPage(threadId, turnId, request.query.cursor, request.query.direction === "older"));
+        return ok(request, await codex.processPage(threadId, turnId, request.query.cursor, request.query.direction === "older"));
       } catch {
         return reply.code(503).send(failure(request, "process_unavailable", "无法读取这轮执行明细，请重试", true));
       }

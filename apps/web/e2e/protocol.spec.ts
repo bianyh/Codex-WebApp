@@ -73,7 +73,7 @@ test("reconnect replaces a large timeline with a short summary and then the newe
 });
 
 test("loads older process only when expanded, including the second page", async ({page}) => {
-  const data = { ...snapshot, items: [{ ...snapshot.items[0]!, turnId: "turn", deferredProcess: true }, snapshot.items[1]!] };
+  const data = { ...snapshot, items: [{ ...snapshot.items[0]!, turnId: "turn", deferredProcess: true, linkedProcess: true }, snapshot.items[1]!] };
   await openConsole(page, () => {}, data);
   let calls = 0;
   await page.route("**/process/turn*", route => {
@@ -81,7 +81,10 @@ test("loads older process only when expanded, including the second page", async 
     calls++;
     return route.fulfill({json:{ok:true,data:{items:[{id:String(calls),kind:"command",command:more ? "date" : "pwd"}], nextCursor:more ? null : "next"}}});
   });
+  await expect(page.getByRole("button", {name:"展开执行过程"})).toBeVisible();
+  expect(calls).toBe(0);
   await page.getByRole("button", {name:"展开执行过程"}).click();
+  await expect(page.getByText(/来自原会话/)).toBeVisible();
   await page.getByRole("button", {name:"加载更多执行明细"}).click();
   await expect(page.locator(".command-card")).toHaveCount(2);
   await expect(page.locator(".command-card").first()).toContainText("date");

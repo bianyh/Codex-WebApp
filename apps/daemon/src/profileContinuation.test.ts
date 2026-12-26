@@ -6,6 +6,8 @@ import { CodexProcess } from "./codex.js";
 import { CodexProfiles } from "./codexProfiles.js";
 import { config } from "./config.js";
 import { continuationSchema, withConversationTranscript } from "./profileContinuation.js";
+import { readProcessLinks } from "./processLinks.js";
+import type { ThreadSnapshot } from "./types.js";
 
 const turn = {
   status: "completed", startedAt: 1730000000, completedAt: 1730000010, items: [
@@ -19,6 +21,74 @@ const turn = {
 };
 
 describe("cross-profile continuation", () => {
+  it("keeps turn links across restarts, repeated prompts, profile switches and partial forks", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "linked-history-"));
+    const previous = config.dataDir;
+    config.dataDir = dir;
+    try {
+      const api = new CodexProcess(), official = new CodexProcess();
+      const profiles = new CodexProfiles({ api, official });
+      const settings = { sandbox: { type: "dangerFullAccess" }, approvalPolicy: "never" };
+      const rpc = vi.spyOn(api, "request").mockImplementation(async (method, input) => {
+        if (method === "thread/resume") return settings;
+        if (method === "thread/items/list") return { data: [
+          { turnId: "second", item: { type: "commandExecution", id: "cmd", command: "pwd" } },
+          { turnId: "first", item: { type: "commandExecution", id: "other" } },
+        ], nextCursor: "older" };
+        return { thread: { id: (input as { threadId: string }).threadId, cwd: dir, historyMode: "paginated" } };
+      });
+      vi.spyOn(api, "conversationTurns").mockResolvedValue([
+        { ...turn, id: "first" }, { id: "empty", items: [] }, { ...turn, id: "second" },
+      ]);
+      vi.spyOn(official, "request").mockImplementation(async method => method === "account/read"
+        ? { account: { type: "chatgpt" } } : method === "thread/resume" ? settings : { thread: { id: "copy", cwd: dir } });
+      function copied(id: string, ids: string[]): ThreadSnapshot {
+        return { thread: { id, title: id, cwd: dir, status: "completed" }, pendingRequests: [],
+          items: ids.map(turnId => ({ id: "u-" + turnId, kind: "user", turnId, text: "Hello" })) };
+      }
+      function fork(id: string) {
+        return async (source: { path: string }) => {
+          const text = await readFile(source.path, "utf8");
+          expect(text).not.toContain("private");
+          const ids = text.trim().split("\n").map(line => JSON.parse(line).payload)
+            .filter(value => value.type === "task_started").map(value => value.turn_id);
+          return copied(id, ids);
+        };
+      }
+      vi.spyOn(official, "forkFromTranscript").mockImplementation(fork("copy"));
+      const created = await profiles.continueThread("origin", { profile: "official" });
+      const ids = created.items.map(item => item.turnId!);
+      expect(ids).toHaveLength(2);
+      expect(created.items.every(item => item.linkedProcess && item.deferredProcess)).toBe(true);
+      const files = await readdir(path.join(dir, "process-links"));
+      const stored = await readFile(path.join(dir, "process-links", files[0]!), "utf8");
+      expect(stored).not.toMatch(/Hello|Answer|private/);
+
+      const reopened = new CodexProfiles({ api, official });
+      vi.spyOn(official, "readPreview").mockResolvedValue(copied("copy", ids));
+      rpc.mockRejectedValueOnce(new Error("thread not found"));
+      expect((await reopened.readPreview("copy")).items[1]?.linkedProcess).toBe(true);
+      expect(rpc.mock.calls.some(([method]) => method === "thread/items/list")).toBe(false);
+      const page = await reopened.processPage("copy", ids[1]!, undefined, true);
+      expect(page).toMatchObject({ items: [{ turnId: ids[1], command: "pwd" }], nextCursor: "older" });
+      expect(page.items).toHaveLength(1);
+      expect(rpc).toHaveBeenLastCalledWith("thread/items/list", expect.objectContaining({ threadId: "origin", turnId: "second" }), expect.any(Number));
+      expect(reopened.forThread("copy")).toBe(official);
+      vi.spyOn(official, "forkThread").mockResolvedValue(copied("branch", [ids[0]!]));
+      await reopened.forkThread("copy", { lastTurnId: ids[0]! });
+      const branch = await readProcessLinks({ profile: "official", threadId: "branch" });
+      expect([...branch.keys()]).toEqual([ids[0]]);
+      expect((await readProcessLinks({ profile: "api", threadId: "branch" })).size).toBe(0);
+      vi.spyOn(official, "conversationTurns").mockResolvedValue([{ ...turn, id: ids[1] }]);
+      vi.spyOn(api, "forkFromTranscript").mockImplementation(fork("back"));
+      const back = await reopened.continueThread("copy", { profile: "api", recentTurns: 1 });
+      const links = await readProcessLinks({ profile: "api", threadId: "back" });
+      expect(links.get(back.items[0]!.turnId!)).toEqual({ profile: "api", threadId: "origin", turnId: "second" });
+    } finally {
+      config.dataDir = previous;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   it("accepts only the target, optional model and supported ranges", () => {
     expect(continuationSchema.parse({ profile: "api", model: " m ", recentTurns: 1 }).model).toBe("m");
     for (const extra of [{ path: "/tmp" }, { cwd: "/tmp" }, { recentTurns: 0 }, { profile: "other" }, { modelProvider: "other" }]) {

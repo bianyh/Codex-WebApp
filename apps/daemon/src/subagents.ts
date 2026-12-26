@@ -1,5 +1,6 @@
 import { errorTextFromRaw, itemFromRaw, statusFromRaw, type CodexProcess } from "./codex.js";
 import { record } from "./runtimeMapping.js";
+import { restoreToolHistory } from "./processHistory.js";
 import type { Subagent, SubagentPreview } from "./types.js";
 
 type Reader = Pick<CodexProcess, "request">;
@@ -41,10 +42,36 @@ export async function listSubagents(server: Reader, parentThreadId: string) {
 
 // Previewing a worker must not resume it, take its writer lock or subscribe
 // the main WebSocket to a different thread.
-export async function previewSubagent(server: Reader, parent: string, threadId: string): Promise<SubagentPreview> {
+async function validatedChild(server: Reader, parent: string, threadId: string) {
   const { thread } = record(await server.request("thread/read", { threadId, includeTurns: false }, 5000));
   const agent = child(thread, parent);
   if (!agent || agent.id !== threadId) throw new Error("子线程不属于当前会话");
+  return { agent, metadata: record(thread) };
+}
+
+export async function subagentTimeline(server: Pick<CodexProcess, "request" | "readPreview">, parent: string, threadId: string): Promise<SubagentPreview> {
+  const { agent, metadata } = await validatedChild(server, parent, threadId);
+  const snapshot = await server.readPreview(threadId, undefined, { metadata, includeCompletedTail: true });
+  if (snapshot.thread.id !== threadId) throw new Error("子线程 ID 不匹配");
+  const paginated = metadata.historyMode === "paginated";
+  if (!paginated) await restoreToolHistory(snapshot).catch(() => {});
+  const status = snapshot.lastTurnStatus;
+  return {
+    ...agent, cwd: snapshot.thread.cwd, paginated, actions: [],
+    status: ["waiting_approval", "waiting_input", "running", "failed"].includes(agent.status ?? "") ||
+      !status || status === "unknown" ? agent.status : status,
+    items: snapshot.items.filter(item => item.kind !== "reasoning"),
+  };
+}
+
+export async function subagentProcessPage(server: Pick<CodexProcess, "request" | "processPage">, parent: string, threadId: string, turnId: string, cursor?: string) {
+  await validatedChild(server, parent, threadId);
+  const page = await server.processPage(threadId, turnId, cursor, true);
+  return { ...page, items: page.items.filter(item => item.kind !== "reasoning") };
+}
+
+export async function previewSubagent(server: Reader, parent: string, threadId: string): Promise<SubagentPreview> {
+  const { agent, metadata: thread } = await validatedChild(server, parent, threadId);
   const page = record(await server.request("thread/turns/list", {
     threadId, limit: 1, sortDirection: "desc", itemsView: "summary",
   }, 6000));

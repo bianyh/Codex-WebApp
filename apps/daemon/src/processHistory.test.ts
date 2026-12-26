@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import type { ThreadSnapshot } from "./types.js";
-import { applyDelayedPreview, restoreToolHistory, retainLiveTail, retainProcessItems } from "./processHistory.js";
+import { applyDelayedPreview, legacyProcessPage, restoreToolHistory, retainLiveTail, retainProcessItems } from "./processHistory.js";
 
 function history(): ThreadSnapshot {
   return { thread: { id: "t", title: "T", status: "completed" }, pendingRequests: [], items: [
@@ -57,5 +57,38 @@ it("recovers legacy tool names only for matching visible turns and ignores incom
     await restoreToolHistory(snap);
     expect(snap.items.map(i => i.id)).toEqual(["u", "c", "rollout-tool-1", "a"]);
     expect(JSON.stringify(snap)).not.toContain("PRIVATE");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it("pages an old linked legacy turn beyond the preview window in public message order", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "old-history-"));
+  try {
+    const snap = history();
+    snap.items[1]!.text = "progress";
+    snap.items.splice(2, 0, { id: "compact", kind: "compaction", turnId: "one" });
+    const file = snap.thread.rolloutPath = path.join(dir, "history.jsonl");
+    const rows = [
+      { type: "event_msg", payload: { type: "task_started", turn_id: "one" } },
+      ...Array.from({ length: 61 }, (_, i) => ({ type: "response_item", payload: {
+        type: "custom_tool_call", name: "exec", call_id: String(i), input: "PRIVATE",
+      } })),
+      { type: "response_item", payload: { type: "custom_tool_call_output", call_id: "60", output: "PRIVATE" } },
+      { type: "event_msg", payload: { type: "agent_message", message: "progress" } },
+      { type: "response_item", payload: { type: "reasoning", content: "x".repeat(8 * 1024 * 1024) } },
+      { type: "event_msg", payload: { type: "task_started", turn_id: "other" } },
+      { type: "response_item", payload: { type: "function_call", name: "PRIVATE", call_id: "other" } },
+    ];
+    await writeFile(file, rows.map(row => JSON.stringify(row)).join("\n"));
+    const tail = await legacyProcessPage(snap, "one", undefined, true);
+    expect(tail.items).toHaveLength(60);
+    expect(tail.items.slice(-3).map(item => item.id)).toEqual(["rollout-tool-60", "c", "compact"]);
+    expect(tail.items.at(-3)?.status).toBe("已返回");
+    expect(JSON.stringify(tail)).not.toContain("PRIVATE");
+    const rest = await legacyProcessPage(snap, "one", tail.nextCursor!, true);
+    expect(rest.items.map(item => item.id)).toEqual(["rollout-tool-0", "rollout-tool-1", "rollout-tool-2"]);
+    expect(rest.nextCursor).toBeNull();
+    expect(snap.items).toHaveLength(4);
+    await expect(legacyProcessPage(snap, "gone")).rejects.toThrow("不存在");
+    await expect(legacyProcessPage(snap, "one", "-1")).rejects.toThrow("分页");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

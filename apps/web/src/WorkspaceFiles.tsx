@@ -554,7 +554,11 @@ export function FilePreview({
     if (entry.kind !== "text" && entry.kind !== "markdown") return;
     setLoading(true);
     get<TextContent>(`/api/fs/content?path=${encodeURIComponent(entry.path)}`)
-      .then(setContent)
+      .then(data => {
+        if (typeof data?.content !== "string" || (data.kind !== "text" && data.kind !== "markdown"))
+          throw new Error("服务器未返回可预览的文本");
+        setContent(data);
+      })
       .catch((reason) =>
         setError(reason instanceof Error ? reason.message : "无法读取文件"),
       )
