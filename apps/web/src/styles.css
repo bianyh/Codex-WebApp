@@ -797,18 +797,27 @@ html[data-theme="light"] .agent-history .diff-preview { color: #236742; }
 .main-column:has(.task-bar) > .timeline { padding-bottom: 210px; }
 .main-column:has(.task-bar) > .message-nav-controls { bottom: 198px; }
 .main-column:has(.task-bar) > .jump-button { bottom: 201px; }
-@media (max-width: 1120px) {
+.composer { container: composer / inline-size; }
+.queue-count-button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@container composer (max-width: 610px) {
+  .composer-shortcut { display: none; }
+  .task-bar:has(.task-status) .task-auto span { display: none; }
+}
+@container composer (max-width: 475px) {
   .composer-hints:has(.queue-count-button) .task-inline button span { display: none; }
   .task-inline button span { display: inline; }
   .task-inline button { padding: 6px; }
+  .execution-settings-trigger { max-width: 104px; }
+  .queue-count-button { padding-inline: 3px; }
 }
-@media (max-width: 359px) {
+@container composer (max-width: 335px) {
   .task-inline button span { display: none; }
+  .task-bar:has(.task-status) button { padding-inline: 4px; }
+  .task-bar:has(.task-status) .task-actions button:not(:last-child) svg { display: none; }
 }
 @media (max-width: 720px) {
   .task-bar { padding: 3px 6px; }
   .task-bar button { padding: 5px 6px; min-height: 36px; }
-  .task-bar:has(.task-status) .task-auto span { display: none; }
   .task-status { font-size: 11px; }
   .task-actions { gap: 2px; }
 }

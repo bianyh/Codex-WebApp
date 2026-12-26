@@ -453,7 +453,7 @@ for (const width of [390, 1440]) {
   });
 }
 
-for (const width of [390, 1440]) {
+for (const width of [390, 1121, 1440]) {
   test("task controls separate immediate guidance, queue, pause and recovery at " + width, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     const { actions, emit, errors } = await open(page);
@@ -473,6 +473,8 @@ for (const width of [390, 1440]) {
     const button = (name: string) => page.getByRole("button", { name, exact: true });
     const auto = button("网络中断自动恢复");
     await expect(auto).toHaveAttribute("aria-pressed", "false");
+    const toolbarHeight = () => page.locator(".composer-toolbar").evaluate(el => el.clientHeight);
+    expect(await toolbarHeight()).toBeLessThanOrEqual(42);
     activity(true);
     await expect(button("暂停当前任务")).toBeVisible();
     await auto.click();
@@ -498,6 +500,7 @@ for (const width of [390, 1440]) {
     await expect(page.locator(".task-status")).toContainText("秒后重试");
     await expect(button("取消本次续接")).toBeInViewport();
     await expect(button("执行下一条指令")).toBeInViewport();
+    expect(await toolbarHeight()).toBeLessThanOrEqual(42);
     expect(await page.locator(".composer").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     await button("执行下一条指令").click();
     await expect.poll(() => requests.at(-1)).toEqual({ action: "next", turnId: "active" });
