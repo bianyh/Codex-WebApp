@@ -1,3 +1,4 @@
+import { ComposerGrip } from "./ComposerGrip";
 import { effectiveSettings } from "./turnSettings";
 import { SideChat } from "./SideChat";
 import { TaskControls, taskHeld } from "./TaskControls";
@@ -2370,6 +2371,7 @@ function App() {
             <ApprovalBar key={requests[0].id} request={requests[0]} onRespond={respond} />
           )}
           <div className="composer" {...attachmentDrop.handlers}>
+            <ComposerGrip draft={composerDraft} thread={selected} />
             {attachmentDrop.dragging && <FileDropHint message={attachmentDropBlocked ?? "松开以上传为对话附件"} />}
             {editingLastMessage && (
               <div className="composer-edit-banner">

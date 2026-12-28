@@ -262,3 +262,41 @@ test("a new final reply does not fold the one being read", async ({ page }) => {
   await expect(card).toContainText("结尾 5");
   await expect(card.locator(".message-meta")).toBeInViewport();
 });
+
+for (const width of [390, 1440]) {
+  test(`composer grows, shrinks and resizes from its upper edge at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    if (width === 390) await page.addInitScript(() => {
+      const supports = CSS.supports.bind(CSS);
+      CSS.supports = (property: string, value?: string) => property !== "field-sizing" &&
+        (value === undefined ? supports(property) : supports(property, value));
+    });
+    const { errors } = await openConsole(page);
+    await expectLatest(page, "first");
+    const field = page.locator(".composer textarea");
+    const grip = page.getByRole("button", { name: "调整输入框高度" });
+    const height = () => field.evaluate(el => el.clientHeight);
+    const initial = await height();
+    await field.fill("随着文字自动换行".repeat(45));
+    await expect.poll(height).toBeGreaterThan(initial + 30);
+    await field.fill("多行内容\n".repeat(70));
+    await expect.poll(height).toBeGreaterThan(300);
+    expect(await height()).toBeLessThan(340);
+    await expectLatest(page, "first");
+    await field.fill("短句");
+    await expect.poll(height).toBe(initial);
+    const box = (await grip.boundingBox())!;
+    await page.mouse.move(box.x + 40, box.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 40, box.y - 112, { steps: 6 });
+    await page.mouse.up();
+    await expect.poll(height).toBe(initial + 120);
+    await grip.click();
+    await expect.poll(height).toBe(initial);
+    await grip.click();
+    await expect.poll(height).toBeGreaterThan(400);
+    await field.fill("");
+    await expect.poll(height).toBe(initial);
+    expect(errors).toEqual([]);
+  });
+}
