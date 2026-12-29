@@ -1,5 +1,5 @@
 import type { CodexProfiles } from "./codexProfiles.js";
-import type { CodexProfile, ConsoleEvent } from "./types.js";
+import type { CodexProfile, ConsoleEvent, TaskStopped } from "./types.js";
 import type { LiveSettings } from "./executionSettings.js";
 import { record } from "./runtimeMapping.js";
 import { continuationText, finish, idle, isNetworkFailure, retry, setAuto, TurnControls, type TurnControl } from "./turnControl.js";
@@ -19,6 +19,7 @@ export class TaskRunner {
     unavailable: (id: string) => boolean;
     serialize: (id: string, fn: () => Promise<void>) => Promise<void>;
     changed: (id: string, state: TurnControl) => void;
+    stopped: (id: string, turnId: string, status: TaskStopped["status"]) => void;
   }) {
     this.controls = new TurnControls(options.directory, options.changed);
   }
@@ -134,6 +135,13 @@ export class TaskRunner {
       const status = method === "turn/interrupted" ? "interrupted" : turn.status ?? event.status;
       const next = finish({ ...state, turnId }, status, failure, this.options.queued(id));
       if (state.phase !== "idle" || next.phase !== "idle") await this.controls.save(id, next);
+      // Only the first terminal event for the live turn reaches here. Don't
+      // notify on idle polls, replayed snapshots or an automatic retry.
+      if (next.phase === "retrying") return;
+      if (status === "completed" || status === "interrupted")
+        this.options.stopped(id, turnId, next.phase === "paused" ? "paused" : status);
+      else if (status === "failed" || status === "systemError")
+        this.options.stopped(id, turnId, "failed");
     }).catch(() => console.warn("[turns] Could not update task state"));
   }
 
@@ -213,10 +221,14 @@ export class TaskRunner {
         if (this.controls.get(id) !== state) return;
         try { await this.resume(id, state); }
         catch (error) {
-          if (this.controls.get(id) !== state) return;
-          const next: TurnControl = isNetworkFailure(error instanceof Error ? error.message : error)
-            ? retry({ ...state, attempts: state.attempts + 1 }) : { ...state, phase: "network", retryAt: undefined };
-          await this.controls.save(id, next);
+          if (this.controls.get(id) === state) {
+            const next: TurnControl = isNetworkFailure(error instanceof Error ? error.message : error)
+              ? retry({ ...state, attempts: state.attempts + 1 }) : { ...state, phase: "network", retryAt: undefined };
+            await this.controls.save(id, next);
+          }
+          const current = this.controls.get(id);
+          if (current?.phase === "network" && state.turnId && current.turnId === state.turnId)
+            this.options.stopped(id, state.turnId, "failed");
         }
       }).finally(() => this.checking.delete(id)).catch(() => console.warn("[turns] Retry failed"));
     }

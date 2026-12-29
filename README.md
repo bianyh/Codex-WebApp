@@ -64,6 +64,7 @@ official codex app-server -> local projects and tools
 - Password login with Argon2id password hashing and HttpOnly session cookies.
 - Create threads in any existing server directory, then resume, fork, archive, and switch between them.
 - Live Turn status, approval prompts, user-input requests, and external Codex activity detection.
+- Optional desktop notifications for completed, failed, paused or interrupted tasks, including conversations in the background.
 - Interrupt active Turns, send follow-up instructions while a Turn is running, and queue later instructions per thread.
 - Edit and resend the latest user message.
 - View and manage thread goals, including pause/resume, objective editing, token budgets, and confirmed deletion; external-writer goals remain read-only.

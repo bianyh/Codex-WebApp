@@ -829,8 +829,24 @@ html[data-theme="light"] .agent-history .diff-preview { color: #236742; }
 .task-panel .task-auto { padding: 3px 0; min-height: 27px; justify-content: space-between; background: transparent; border: 0; }
 .task-auto span { width: 31px; height: 18px; border-radius: 10px; padding: 3px; background: var(--muted); }
 .task-auto span::before { display: block; content: ""; width: 12px; height: 12px; border-radius: 50%; background: var(--panel); }
-.task-auto[aria-pressed=true] span { background: var(--green); }
-.task-auto[aria-pressed=true] span::before { transform: translateX(13px); }
+.task-auto:is([aria-pressed=true], [aria-checked=true]) span { background: var(--green); }
+.task-auto:is([aria-pressed=true], [aria-checked=true]) span::before { transform: translateX(13px); }
+.notification-options { display: grid; gap: 5px; }
+.notification-options > div { display: flex; align-items: center; justify-content: space-between; }
+.notification-options button, .task-notice button {
+  display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0;
+  color: var(--soft); background: none; border: 0; font-size: 12px; cursor: pointer;
+}
+.notification-options .notification-test { color: var(--blue); }
+.notification-options small { color: var(--muted); font-size: 11px; line-height: 1.55; }
+.task-notice {
+  position: fixed; z-index: 100; top: max(14px, env(safe-area-inset-top)); right: 14px;
+  width: min(335px, calc(100vw - 28px)); display: grid; grid-template-columns: auto 1fr auto;
+  align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line);
+  background: var(--panel); color: var(--blue); border-radius: 12px; box-shadow: 0 6px 26px #0003;
+}
+.task-notice button:first-of-type { display: grid; text-align: left; gap: 4px; overflow-wrap: anywhere; }
+.task-notice span { font-size: 11px; color: var(--muted); }
 .task-values, .task-edit { min-width: 0; display: grid; gap: 9px; margin: 0; font-size: 12px; }
 .task-values dt { flex-shrink: 0; color: var(--muted); }
 .task-values dd { text-align: right; margin: 0; }

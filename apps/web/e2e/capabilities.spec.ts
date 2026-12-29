@@ -6,7 +6,8 @@ const origin = "http://10.0.0.123:8787";
 const thread = { id: "capabilities", title: "Capabilities", cwd: "/tmp", status: "completed", model: "test-model", canRetry: true, runtimeSettings: { sandbox: "readOnly", approvalPolicy: "on-request", model: "test-model", effort: "medium", serviceTier: "default", mode: "default" } };
 const model = { id: "test", model: "test-model", displayName: "Test", isDefault: true, inputModalities: ["text"], supportedReasoningEfforts: [{ reasoningEffort: "medium", description: "" }, { reasoningEffort: "high", description: "" }], serviceTiers: [{ id: "priority", name: "Fast", description: "" }] };
 
-async function open(page: Page, children = false) {
+async function open(page: Page, children = false, address = origin) {
+  const origin = address;
   const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
   const mutations: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
   const actions: Record<string, unknown>[] = [];
@@ -664,3 +665,88 @@ test("a previously stopped conversation can also receive a new instruction direc
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect.poll(() => actions.find(a => a.text === "新指令")?.type).toBe("start_turn");
 });
+
+test("desktop notifications require opt-in, deduplicate across tabs and preserve drafts", async ({ page, context }) => {
+  const desktop = "http://localhost:8787";
+  const events: { title: string; body: string }[] = [];
+  let requests = 0;
+  await context.exposeFunction("recordPermission", () => { requests++; });
+  await context.exposeFunction("recordNotice", (event: typeof events[number]) => { events.push(event); });
+  await context.addInitScript(() => {
+    const w = window as unknown as {
+      recordPermission(): void; recordNotice(event: object): void; latest?: { onclick?: () => void };
+    };
+    Object.defineProperty(window, "Notification", { value: class {
+      static get permission() { return localStorage.getItem("test-granted") || "default"; }
+      static async requestPermission() { await w.recordPermission(); localStorage.setItem("test-granted", "granted"); return "granted"; }
+      onclick?: () => void;
+      constructor(title: string, options: NotificationOptions) {
+        w.latest = this;
+        w.recordNotice({ title, body: options.body });
+      }
+      close() {}
+    } });
+  });
+  const first = await open(page, false, desktop);
+  const notice = { type: "task_stopped", status: "completed", title: "后台任务", threadId: "other", turnId: "one" };
+  first.emit({ ...notice, turnId: "disabled" });
+  const toggle = page.getByRole("switch", { name: "浏览器任务提醒" });
+  await page.getByRole("button", { name: "打开设置" }).click();
+  await expect(toggle).not.toBeChecked();
+  expect(requests).toBe(0);
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  expect(requests).toBe(1);
+  await page.getByRole("button", { name: "测试提醒" }).click();
+  await expect.poll(() => events.map(e => e.title)).toEqual(["Codex · 测试提醒"]);
+  await page.getByRole("button", { name: "关闭设置" }).click();
+  const draft = page.locator(".composer textarea");
+  await draft.fill("保留草稿");
+  const clickNotification = () => page.evaluate(() => (window as unknown as { latest: { onclick(): void } }).latest.onclick());
+  first.emit(notice);
+  await expect.poll(() => events.at(-1)).toEqual({ title: "Codex · 任务已完成", body: "后台任务" });
+  await clickNotification();
+  await expect(page.locator(".task-notice")).toContainText("保留当前草稿");
+  await expect(draft).toHaveValue("保留草稿");
+  const secondPage = await context.newPage();
+  const second = await open(secondPage, false, desktop);
+  await secondPage.getByRole("button", { name: "打开设置" }).click();
+  const otherSwitch = secondPage.getByRole("switch", { name: "浏览器任务提醒" });
+  await expect(otherSwitch).toBeChecked();
+  for (const result of [first, second]) {
+    result.emit(notice);
+    result.emit({ ...notice, turnId: "two", status: "failed" });
+  }
+  await expect.poll(() => events.map(e => e.title)).toEqual(["Codex · 测试提醒", "Codex · 任务已完成", "Codex · 任务执行失败"]);
+  await otherSwitch.click();
+  await page.getByRole("button", { name: "打开设置" }).click();
+  await expect(toggle).not.toBeChecked();
+  first.emit({ ...notice, turnId: "three" });
+  first.emit({ type: "thread_activity", activity: { threadId: thread.id, status: "interrupted" } });
+  await expect(page.locator(".thread-meta")).toContainText("已中断");
+  expect(events).toHaveLength(3);
+  expect(requests).toBe(1);
+  expect([...first.errors, ...second.errors]).toEqual([]);
+});
+
+for (const denied of [false, true]) {
+  test(`falls back to in-page task alerts on ${denied ? "denied permission" : "insecure HTTP"}`, async ({ page }) => {
+    if (denied) await page.addInitScript(() => {
+      Object.defineProperty(window, "Notification", { value: class {
+        static permission = "denied";
+        static requestPermission() { throw new Error("must not prompt"); }
+      } });
+    });
+    const { emit, errors } = await open(page, false, denied ? "http://localhost:8787" : origin);
+    await page.getByRole("button", { name: "打开设置" }).click();
+    await page.getByRole("switch", { name: "浏览器任务提醒" }).click();
+    await expect(page.locator(".notification-options")).toContainText(denied ? "已阻止通知" : "HTTPS");
+    await page.getByRole("button", { name: "关闭设置" }).click();
+    emit({ type: "task_stopped", status: "paused", threadId: thread.id, turnId: "t", title: "任务 A" });
+    const banner = page.locator(".task-notice");
+    await expect(banner).toContainText("任务已暂停");
+    await banner.getByLabel("关闭任务提醒").click();
+    await expect(banner).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}

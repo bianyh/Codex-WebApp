@@ -54,6 +54,12 @@ CODEX_CONSOLE_HOST=0.0.0.0 npm run start
 
 Open the server's LAN address on the phone, for example `http://192.168.1.20:8787`. Use `hostname -I` to inspect local addresses when needed.
 
+### Desktop notifications
+
+Open **Settings → Task alerts (设置 → 任务提醒)**, enable the switch, grant browser permission and click **测试提醒**. Keep one signed-in tab connected. Notifications include a short conversation title that may be visible on the lock screen. This preference is off by default and applies to this browser and site only.
+
+Use HTTPS or localhost for [desktop notifications](https://developer.mozilla.org/en-US/docs/Web/API/Notification/requestPermission_static). Plain HTTP on a LAN IP and browsers without permission get in-page alerts. If you already have SSH access, you can run `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 user@server` on your computer and open `http://localhost:8787` with the default server port and origin settings. If the test is silent, check browser and OS notification permissions and Do Not Disturb.
+
 For development, run the Vite frontend and daemon together:
 
 ```bash

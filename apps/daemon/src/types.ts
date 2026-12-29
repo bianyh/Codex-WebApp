@@ -4,6 +4,13 @@ export type ProfilesStatus = { api: ProfileStatus; official: ProfileStatus & { p
 export type DeviceLogin = { verificationUrl: string; userCode: string };
 
 export type ThreadStatus = "idle" | "running" | "waiting_approval" | "waiting_input" | "completed" | "failed" | "interrupted" | "unknown";
+export type TaskStopped = {
+  type: "task_stopped";
+  threadId: string;
+  turnId: string;
+  status: "completed" | "failed" | "paused" | "interrupted";
+  title?: string;
+};
 
 export type GoalStatus = "active" | "paused" | "blocked" | "usageLimited" | "budgetLimited" | "complete" | "unknown";
 export type Goal = { threadId: string; objective: string; status: GoalStatus; tokenBudget: number | null; tokensUsed: number; timeUsedSeconds: number; createdAt?: string; updatedAt?: string };

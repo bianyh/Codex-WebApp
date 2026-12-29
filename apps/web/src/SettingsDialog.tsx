@@ -7,6 +7,7 @@ import type { ModelOption, ThemeMode } from "./types";
 export function SettingsDialog({
   defaults, onDefaults,
   skinControls,
+  notificationControls,
   profiles,
   theme,
   models,
@@ -21,6 +22,7 @@ export function SettingsDialog({
   defaults: ThreadDefaults;
   onDefaults: (value: ThreadDefaults) => void;
   skinControls: React.ReactNode;
+  notificationControls: React.ReactNode;
   theme: ThemeMode;
   models: ModelOption[];
   defaultModel: string;
@@ -83,6 +85,7 @@ export function SettingsDialog({
           </button>
         </header>
         <div className="settings-body">
+          {notificationControls}
           <OfficialAccount profiles={profiles} />
           <DefaultFields value={defaults} change={onDefaults} />
           <section className="settings-section">

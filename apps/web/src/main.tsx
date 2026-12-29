@@ -1,4 +1,6 @@
 import { ComposerGrip } from "./ComposerGrip";
+import { useTaskNotifications } from "./TaskNotifications";
+import type { TaskStopped } from "../../daemon/src/types";
 import { effectiveSettings } from "./turnSettings";
 import { SideChat } from "./SideChat";
 import { TaskControls, taskHeld } from "./TaskControls";
@@ -1371,6 +1373,17 @@ function App() {
     ? snapshot.thread
     : threads.find((thread) => thread.id === selected);
   const currentTitle = currentThread ? currentThread.title?.trim() || "未命名线程" : undefined;
+  const notifications = useTaskNotifications(authenticated === true, id => {
+    if (id !== selected && (composerDraft.read() || attachments.length || activeUpload.current || editingLastMessage)) return false;
+    setSettingsOpen(false);
+    setContextOpen(false);
+    setDrawerOpen(false);
+    setArchivedThreads(false);
+    setSelectedArchived(false);
+    setSelected(id);
+    return true;
+  });
+  const receiveNotification = notifications.receive;
   const selectedProfile = currentThread?.profile ?? threads.find((thread) => thread.id === selected)?.profile ?? "api";
   const activeModels = selectedProfile === "official" ? officialModels : models;
   const selectedModel = selected ? threadModels[selected] ?? (selectedProfile === "official" ? "" : defaultModel) : defaultModel;
@@ -1567,7 +1580,9 @@ function App() {
         try { event = JSON.parse(message.data) as Record<string, unknown>; }
         catch { setError("收到无效的服务器消息，请重新连接"); return; }
         if (!event || typeof event !== "object") return;
-        if (event.type === "thread_snapshot") {
+        if (event.type === "task_stopped" && !closed) {
+          receiveNotification.current(event as TaskStopped);
+        } else if (event.type === "thread_snapshot") {
           const data = event.snapshot as Snapshot;
           if (!data?.thread || !Array.isArray(data.items)) { setError("线程数据格式无效，请重新加载"); return; }
           if (event.replacesThreadId === selected) {
@@ -1677,7 +1692,7 @@ function App() {
       closed = true;
       wsRef.current?.close();
     };
-  }, [authenticated, subscribe, appendTimelineError, updateQueue, refreshProfiles]);
+  }, [authenticated, subscribe, appendTimelineError, updateQueue, refreshProfiles, receiveNotification]);
   const applyEvent = (event: TimelineEvent) => {
     if (event.method === "thread/goal/updated" || event.method === "thread/goal/cleared") {
       if (selectedThreadRef.current) goalControlsRef.current.receiveEvent(event, selectedThreadRef.current);
@@ -2603,6 +2618,7 @@ function App() {
           defaults={threadDefaults}
           onDefaults={value => { setThreadDefaults(value); localStorage.setItem(defaultsKey, JSON.stringify(value)); }}
           skinControls={wallpaper.controls}
+          notificationControls={notifications.settings}
           theme={theme}
           profiles={profiles}
           models={models}
@@ -2621,6 +2637,7 @@ function App() {
           onClose={() => setPreviewEntry(null)}
         />
       )}
+      {notifications.banner}
       {error && (
         <div className="toast-error">
           <CircleAlert size={16} />

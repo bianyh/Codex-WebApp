@@ -89,6 +89,12 @@ const runner = new TaskRunner({
   queued: id => Boolean(queuedTurns.get(id)?.length),
   unavailable: id => activeCompactions.has(id) || archivedIds.has(id),
   changed: (threadId, control) => broadcast({ type: "turn_control", threadId, control }, threadId),
+  stopped: (threadId, turnId, status) => {
+    const thread = knownThreads.get(threadId);
+    if (archivedIds.has(threadId) || (!thread && !codex.forThread(threadId).controlsThread(threadId))) return;
+    const title = (snapshots.get(threadId)?.thread.title || thread?.title)?.split("\n", 1)[0]?.trim().slice(0, 60);
+    broadcast({ type: "task_stopped", threadId, turnId, status, title });
+  },
 });
 let refreshingActivities: Promise<void> | null = null;
 let cachedApiModels: ModelOption[] = [];

@@ -442,6 +442,7 @@ requires_openai_auth = false
   assert.equal((await http(queueUrl)).length, 0);
   assert.ok(controlEvents.some((event) => event.event?.method === "thread/settings/updated" && event.event.params.threadSettings.collaborationMode.mode === "default"));
   const controls = `/api/threads/${controlId}/control`;
+  const notices = (id) => controlEvents.filter(event => event.type === "task_stopped" && event.threadId === id);
   assert.equal((await fetch(base + controls, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status, 401);
   await http(controls, "POST", { action: "auto", enabled: true });
   controlSend({ type: "start_turn", text: pauseText });
@@ -458,6 +459,7 @@ requires_openai_auth = false
   await new Promise(resolve => setTimeout(resolve, 1500));
   const paused = await http(`/api/threads/${controlId}`);
   assert.equal(paused.control.phase, "paused");
+  assert.deepEqual(notices(controlId).filter(n => n.turnId === pausedTurn).map(n => n.status), ["paused"]);
   assert.equal(paused.control.auto, true);
   assert.equal((await http(queueUrl)).length, 1);
   await http(controls, "POST", { action: "continue", turnId: pausedTurn });
@@ -479,6 +481,7 @@ requires_openai_auth = false
   await until(() => controlEvents.filter(event => event.event?.method === "turn/completed").length === 7, "auto-reconnect");
   assert.equal(controlEvents.filter(event => event.event?.method === "turn/completed").at(-1).event.params.turn.status, "completed");
   await http(controls, "POST", { action: "auto", enabled: false });
+  assert.ok(!notices(controlId).some(n => n.status === "failed"), "automatic retries must not signal a stopped task");
   console.log("Automatic continuation after native retries and terminal stream failure: passed");
   for (const stop of stops) {
     const events = () => controlEvents.filter(e => e.event?.method === "turn/completed");
@@ -496,6 +499,7 @@ requires_openai_auth = false
       return data.lastTurnId === turnId && data.lastTurnStatus === "interrupted" && data.control?.phase !== "stopping" && data;
     }, "stopped turn in reloaded snapshot");
     assert.equal(stopped.control?.phase ?? "idle", stop.queued ? "blocked" : "idle");
+    assert.deepEqual(notices(controlId).filter(n => n.turnId === turnId).map(n => n.status), ["interrupted"]);
     assert.equal((await http(queueUrl)).length, Number(stop.queued));
     await assert.rejects(http(controls, "POST", { action: "continue", turnId: "stale" }));
     await http(controls, "POST", { action: "continue", turnId });
@@ -563,6 +567,10 @@ requires_openai_auth = false
   assert.equal(primaryCalls[2].service_tier, undefined);
   await until(async () => !(await http(liveUrl)).thread.activeTurnId, "live turn completion");
   const finished = await http(liveUrl);
+  // The socket is subscribed to controlId, not this background thread.
+  await until(() => notices(liveId).length, "background completion notice");
+  assert.deepEqual(notices(liveId).map(n => [n.turnId, n.status]), [[liveTurn, "completed"]]);
+  assert.ok(Object.keys(notices(liveId)[0]).every(key => ["type", "turnId", "threadId", "status", "title"].includes(key)));
   assert.equal(finished.items.filter(item => item.kind === "user").length, 1);
   assert.ok(!finished.control?.overrides);
   assert.equal(finished.thread.runtimeSettings.model, "gpt-6.3-astra");
