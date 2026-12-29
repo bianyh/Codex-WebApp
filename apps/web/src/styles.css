@@ -929,3 +929,50 @@ html[data-theme="light"] .agent-history .diff-preview { color: #236742; }
 .sent-files button:hover { border-color:var(--blue); }
 .sent-files img { width:84px; height:70px; object-fit:contain; border-radius:5px; }
 .sent-files span { font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+.fs-filter, .fs-batch, .fs-notice {
+  display:flex; align-items:center; gap:5px; padding:5px 10px;
+  font-size:11px; color:var(--muted); flex:none;
+}
+.fs-filter { padding-top:9px; }
+.fs-filter input[type=search] {
+  flex:1; width:0; min-width:0; background:var(--bg); color:var(--soft);
+  border:1px solid var(--line); border-radius:6px; padding:6px; font-size:12px;
+}
+.fs-batch { border-bottom:1px solid var(--line); gap:2px; padding:5px 6px; flex-wrap:wrap; }
+.fs-batch label, .fs-filter label, .fs-check {
+  display:flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap;
+}
+.fs-batch label { margin-right:auto; padding:5px 6px; font-variant-numeric:tabular-nums; }
+.fs-batch input, .fs-filter input[type=checkbox], .fs-check input { margin:0; accent-color:var(--blue); cursor:pointer; width:14px; height:14px; }
+.fs-batch button, .fs-notice button {
+  display:flex; align-items:center; justify-content:center; gap:3px; padding:6px; border:0;
+  border-radius:6px; color:var(--blue); background:transparent; font-size:12px;
+}
+.fs-batch button:disabled { color:var(--muted); opacity:.6; }
+.fs-batch button:hover:not(:disabled), .file-entry.fs-selected { background:color-mix(in srgb,var(--blue) 13%,transparent); }
+.fs-batch button[title="删除选中项"]:enabled { color:var(--red); }
+.fs-check { padding:0 6px; }
+.fs-check input:disabled { visibility:hidden; }
+.file-entry-main[draggable=true] { cursor:grab; user-select:none; }
+.file-entry-main[draggable=true]:active { cursor:grabbing; }
+.file-entry-main strong { font-size:12px; }
+.file-entry-main small { font-size:10px; }
+.workspace-files .fs-over {
+  outline:2px solid var(--blue); outline-offset:-2px; border-radius:6px;
+  color:var(--blue); background:color-mix(in srgb,var(--blue) 20%,var(--panel));
+}
+.fs-notice { color:var(--green); overflow-wrap:anywhere; justify-content:space-between; }
+.file-ops strong { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.file-ops { flex:none; }
+.workspace-files { overflow-y:auto; }
+.workspace-files .file-entry-list { min-height:88px; }
+@media (pointer:coarse) {
+  .fs-check { padding:0 9px; }
+  .fs-batch button { min-height:34px; min-width:32px; }
+}
+.fs-review { flex-basis:100%; max-height:110px; overflow:auto; color:var(--soft); overflow-wrap:anywhere; }
+.fs-review summary { color:var(--blue); cursor:pointer; }
+.fs-notice a { color:var(--blue); white-space:nowrap; }
+.fs-batch .fs-ready { outline:1px dashed var(--blue); outline-offset:-1px; }
+.fs-check { user-select:none; }

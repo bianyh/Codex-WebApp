@@ -19,7 +19,7 @@ import {
   FileText,
   Film,
   Folder,
-  FolderPlus, FilePlus, MoreHorizontal,
+  FolderPlus, FilePlus, MoreHorizontal, FileArchive, FolderInput, Trash2, Search,
   LoaderCircle,
   Music,
   Presentation,
@@ -189,11 +189,25 @@ export function WorkspaceFiles({
   changedFiles?: Array<{ path: string; status?: string }>;
   onOpenFile: (entry: FsEntry) => void;
 }) {
+  const [selected, setSelected] = useState(new Set<string>());
+  const [query, setQuery] = useState("");
+  const [notice, setNotice] = useState("");
+  const [archive, setArchive] = useState("");
+  const sweep = useRef<{from: number; add: boolean; before: Set<string>} | null>(null);
+  const [drag, setDrag] = useState<FsEntry[]>([]);
+  const [over, setOver] = useState("");
+  useEffect(() => {
+    const stop = () => { sweep.current = null; };
+    window.addEventListener("mouseup", stop);
+    return () => window.removeEventListener("mouseup", stop);
+  }, []);
+  const anchor = useRef("");
+  const loadId = useRef(0);
   const [menu, setMenu] = useState<FsEntry | null>(null);
-  const [action, setAction] = useState<"create" | "folder" | "compress" | "extract" | "delete">();
+  const [action, setAction] = useState<"create" | "folder" | "compress" | "extract" | "delete" | "move">();
   const [name, setName] = useState("");
   const [working, setWorking] = useState(false);
-  const labels = { create:"新建文件", folder:"新建文件夹", compress:"压缩为 ZIP", extract:"解压到新文件夹", delete:"确认删除" };
+  const labels = { move:"确认移动", create:"新建文件", folder:"新建文件夹", compress:"压缩为 ZIP", extract:"解压到新文件夹", delete:"确认删除" };
   const [listing, setListing] = useState<FsListing | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -203,19 +217,18 @@ export function WorkspaceFiles({
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const load = async (target?: string) => {
-    setAction(undefined); setMenu(null);
-    setLoading(true);
-    setError("");
+    const id = ++loadId.current;
+    sweep.current = null;
+    setAction(undefined); setMenu(null); setSelected(new Set()); setDrag([]); setOver("");
+    anchor.current = "";
+    setQuery(""); setNotice(""); setLoading(true); setError("");
     try {
-      setListing(
-        await get<FsListing>(
-          `/api/fs/list?path=${encodeURIComponent(target ?? rootPath ?? "")}`,
-        ),
-      );
+      const data = await get<FsListing>(`/api/fs/list?path=${encodeURIComponent(target ?? rootPath ?? "")}`);
+      if (id === loadId.current) setListing(data);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "无法读取目录");
+      if (id === loadId.current) setError(reason instanceof Error ? reason.message : "无法读取目录");
     } finally {
-      setLoading(false);
+      if (id === loadId.current) setLoading(false);
     }
   };
   useEffect(() => {
@@ -240,20 +253,84 @@ export function WorkspaceFiles({
       if (uploadInputRef.current) uploadInputRef.current.value = "";
     }
   };
+  const entries = useMemo(() => (listing?.entries ?? []).filter(entry =>
+    (showHidden || !entry.hidden) && entry.name.toLowerCase().includes(query.trim().toLowerCase())),
+    [listing, showHidden, query]);
+  const available = entries.filter(entry => !entry.link);
+  const chosen = available.filter(entry => selected.has(entry.name));
+  const batch = menu ? [menu] : chosen;
+  const resetSelection = (items: FsEntry[] = []) => {
+    setSelected(new Set(items.map(item => item.name)));
+    setAction(undefined); setMenu(null); setError(""); setNotice("");
+    anchor.current = items[0]?.name ?? "";
+  };
+  function toggle(entry: FsEntry, range: boolean) {
+    if (entry.link || working) return;
+    const next = new Set(selected);
+    const start = available.findIndex(item => item.name === anchor.current);
+    if (range && start >= 0) {
+      const end = available.indexOf(entry);
+      for (const item of available.slice(Math.min(start,end), Math.max(start,end)+1)) next.add(item.name);
+    } else {
+      if (next.has(entry.name)) next.delete(entry.name); else next.add(entry.name);
+      anchor.current = entry.name;
+    }
+    setSelected(next); setAction(undefined); setMenu(null); setError(""); setNotice("");
+  }
+  function unique(base: string, suffix = "") {
+    const taken = new Set(listing?.entries.map(item => item.name.toLowerCase()));
+    let value = base + suffix;
+    for (let i = 2; taken.has(value.toLowerCase()); i++) value = base + " (" + i + ")" + suffix;
+    return value;
+  }
+  function begin(kind: "compress" | "delete" | "move" | "extract", items: FsEntry[], destination = "") {
+    if (!items.length) return;
+    resetSelection(items);
+    const base = items.length === 1 ? items[0]!.name : "归档";
+    setName(kind === "compress" ? unique(base, ".zip") :
+      kind === "extract" ? unique(base.slice(0,-4) || "解压文件") : destination);
+    setAction(kind);
+  }
+  const dropTarget = (destination?: string | null) => {
+    if (!drag.length || !destination || drag.some(item => item.path === destination)) return {};
+    return {
+      onDragOver(event: React.DragEvent) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = destination === "zip" ? "copy" : "move";
+        setOver(destination);
+      },
+      onDragLeave() { setOver(""); },
+      onDrop(event: React.DragEvent) {
+        event.preventDefault(); event.stopPropagation();
+        if (destination === "zip") begin("compress",drag);
+        else begin("move",drag,destination);
+        setDrag([]); setOver("");
+      },
+    };
+  };
   const submit = async () => {
     if (!action || !listing || working) return;
-    setWorking(true);
-    setError("");
+    setWorking(true); setError(""); setNotice("");
+    const id = loadId.current;
     try {
       const parent = listing.path;
-      if (action === "folder") await post("/api/fs/directories", { parent, name });
-      else await post("/api/fs/operate", {
-        parent, action, name: menu?.name ?? name, output: name,
-        confirm: menu?.path, modifiedAt: menu?.modifiedAt, type: menu?.type,
-      });
-      if (name.startsWith(".")) setShowHidden(true);
+      const output = action === "compress" && !/\.zip$/i.test(name.trim()) ? name.trim() + ".zip" : name.trim();
+      const items = batch.map(({name,path,modifiedAt,type}) => ({ name, confirm:path, modifiedAt, type }));
+      const result = action === "folder" ? await post<{skipped?:number;path?:string}>("/api/fs/directories", { parent, name:output })
+        : await post<{skipped?:number;path?:string}>("/api/fs/operate", action === "create" ? {parent,action,name:output} : {
+          parent, action, name: items[0]?.name,
+          ...(action === "delete" ? { ...items[0], items } :
+            { names: batch.map(item => item.name), ...(action === "move" ? {destination:name} : {output}) }),
+        });
+      if (id !== loadId.current) return;
+      if (output.startsWith(".")) setShowHidden(true);
+      const message = action === "delete" ? "已删除 " + items.length + " 项" : action === "move" ?
+        "已移动 " + items.length + " 项" : "已创建 " + output;
       await load(parent);
-    } catch (e) { setError((e as Error).message); }
+      if (loadId.current !== id + 1) return;
+      setArchive(action === "compress" ? result?.path ?? "" : "");
+      setNotice(message + (result?.skipped ? "，跳过 " + result.skipped + " 个链接或特殊文件" : ""));
+    } catch (e) { if (id === loadId.current) setError((e as Error).message); }
     finally { setWorking(false); }
   };
   const dropBlocked = !listing || loading || working ? "请等待当前目录加载完成" : uploading ? "请等待当前文件上传完成" : undefined;
@@ -267,22 +344,25 @@ export function WorkspaceFiles({
       setError(reason instanceof Error ? reason.message : "无法复制文件路径");
     }
   };
-  const entries = useMemo(
-    () =>
-      (listing?.entries ?? []).filter((entry) => showHidden || !entry.hidden),
-    [listing, showHidden],
-  );
   const changedFilePath = (filePath: string) => resolveChangedFile(filePath, rootPath);
   const openChanged = (file: { path: string }) => onOpenFile(fileEntryFromPath(changedFilePath(file.path)));
   return (
-    <div className="workspace-files" {...fileDrop.handlers}>
+    <div className="workspace-files" {...fileDrop.handlers}
+      onKeyDown={e => {
+        if (working || e.target instanceof HTMLInputElement && e.target.type !== "checkbox") return;
+        if (e.key === "Escape") resetSelection();
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+          e.preventDefault(); resetSelection(available);
+        }
+      }}>
       {fileDrop.dragging && <FileDropHint message={dropBlocked ?? "松开以上传到当前目录"} />}
       <div className="file-toolbar">
         <button
-          className="mini-tool"
+          className={"mini-tool" + (over === listing?.parent ? " fs-over" : "")}
+          {...dropTarget(listing?.parent)}
           disabled={working || !listing?.parent}
           onClick={() => listing?.parent && void load(listing.parent)}
-          title="返回上级"
+          title="返回上级" aria-description="可将文件拖到此处移动到上级目录"
         >
           <ArrowLeft size={14} />
         </button>
@@ -301,7 +381,7 @@ export function WorkspaceFiles({
           <RefreshCw className={loading ? "spin" : ""} size={14} />
         </button>
         {(["create", "folder"] as const).map(a => <button key={a} className="mini-tool" disabled={!!dropBlocked}
-          title={labels[a]} aria-label={labels[a]} onClick={() => { setMenu(null); setAction(a); setName(""); setError(""); }}>
+          title={labels[a]} aria-label={labels[a]} onClick={() => { resetSelection(); setAction(a); setName(""); setError(""); }}>
           {a === "create" ? <FilePlus size={15}/> : <FolderPlus size={15}/>}
         </button>)}
         <input
@@ -321,26 +401,40 @@ export function WorkspaceFiles({
           {uploading ? <LoaderCircle className="spin" size={14} /> : <Upload size={14} />}
         </button>
       </div>
+      <div className="fs-filter">
+        <Search size={13}/>
+        <input type="search" aria-label="筛选当前目录" placeholder="筛选当前目录" value={query} disabled={working}
+          onChange={e => { resetSelection(); setQuery(e.target.value); }}/>
+        <label><input type="checkbox" checked={showHidden} disabled={working}
+          onChange={e => {resetSelection(); setShowHidden(e.target.checked);}}/>隐藏文件</label>
+      </div>
       {(menu || action) && <div className="file-ops">
-        {menu && <strong title={menu.path}>{menu.name}</strong>}
+        {batch.length > 0 && <strong title={batch.map(item => item.name).join("、")}>
+          {batch.length === 1 ? batch[0]!.name : batch.length + " 项 · " + batch.slice(0,2).map(item => item.name).join("、") + (batch.length > 2 ? "…" : "")}
+        </strong>}
+        {batch.length > 1 && <details className="fs-review"><summary>查看全部选中项</summary>
+          {batch.map(item => <div key={item.name}>{item.name}</div>)}</details>}
         {!action && menu && <>
-          <button onClick={() => {setAction("compress"); setName(menu.name + ".zip");}}>压缩</button>
-          {menu.type === "file" && /\.zip$/i.test(menu.name) && <button onClick={() => {
-            setAction("extract"); setName(menu.name.slice(0,-4) || "解压文件");
-          }}>解压</button>}
-          <button className="danger" onClick={() => setAction("delete")}>删除</button>
+          <button onClick={() => begin("compress",[menu])}>压缩</button>
+          {menu.type === "file" && /\.zip$/i.test(menu.name) && <button onClick={() => begin("extract",[menu])}>解压</button>}
+          <button onClick={() => begin("move",[menu])}>移动</button>
+          <button className="danger" onClick={() => begin("delete",[menu])}>删除</button>
         </>}
         {action && <form onSubmit={e => { e.preventDefault(); void submit(); }}>
-          {action === "delete" ? <p>永久删除{menu?.type === "directory" ? "此文件夹及全部内容" : "此文件"}？此操作无法撤销。</p>
-            : <input autoFocus aria-label={labels[action] + "名称"} placeholder={labels[action] + "名称"} value={name}
+          {action === "delete" ? <p>永久删除{batch.length > 1 ? "选中的 " + batch.length + " 项（含子目录及全部内容）" :
+            batch[0]?.type === "directory" ? "此文件夹及全部内容" : "此文件"}？此操作无法撤销。</p>
+            : <input autoFocus aria-label={action === "move" ? "目标文件夹" : labels[action] + "名称"}
+              placeholder={action === "move" ? "目标文件夹路径" : labels[action] + "名称"} value={name}
               onChange={e => setName(e.target.value)} disabled={working}/>}
           <button className={action === "delete" ? "danger" : ""} disabled={working || action !== "delete" && !name.trim()}>
-            {working ? "处理中…" : labels[action]}</button>
+            {working ? <><LoaderCircle className="spin" size={12}/> 处理中…</> : labels[action]}</button>
         </form>}
-        <button disabled={working} onClick={() => {setAction(undefined); setMenu(null);setError("");}}>取消</button>
+        <button disabled={working} onClick={() => { setAction(undefined); setMenu(null); setError(""); }}>取消</button>
       </div>}
+      {notice && <div className="fs-notice" role="status"><span>{notice}</span>
+        {archive && <a download href={"/api/fs/raw?path=" + encodeURIComponent(archive)}>下载</a>}<button onClick={() => setNotice("")} aria-label="关闭提示"><X size={12}/></button></div>}
       {uploadProgress && <FileUploadProgress progress={uploadProgress} />}
-      {changedFiles?.length ? (
+      {!action && !menu && !selected.size && changedFiles?.length ? (
         <div className="changed-files-strip">
           <div className="files-subtitle">本次修改</div>
           {changedFiles.map((file) => (
@@ -362,16 +456,19 @@ export function WorkspaceFiles({
           ))}
         </div>
       ) : null}
-      <div className="files-subtitle">
-        <span>目录内容</span>
-        <label>
-          <input
-            type="checkbox"
-            checked={showHidden}
-            onChange={(event) => setShowHidden(event.target.checked)}
-          />
-          隐藏文件
-        </label>
+      <div className="fs-batch">
+        <label><input type="checkbox" aria-label="全选当前列表" disabled={!!dropBlocked || !available.length}
+          checked={!!chosen.length && chosen.length === available.length}
+          ref={el => {if (el) el.indeterminate = !!chosen.length && chosen.length < available.length;}}
+          onChange={e => resetSelection(e.target.checked ? available : [])}/>
+          {chosen.length ? "已选 " + chosen.length : entries.length + " 项"}</label>
+        <button {...dropTarget("zip")} disabled={!drag.length && (!chosen.length || !!dropBlocked)}
+          className={over === "zip" ? "fs-over" : drag.length ? "fs-ready" : ""} title="点击压缩选中项，或将文件拖到这里" onClick={() => begin("compress",chosen)}>
+          <FileArchive size={14}/>压缩</button>
+          <button disabled={!chosen.length || !!dropBlocked} onClick={() => begin("move",chosen)}><FolderInput size={14}/>移动</button>
+          <button disabled={!chosen.length || !!dropBlocked} aria-label="删除选中项" title="删除选中项"
+            onClick={() => begin("delete",chosen)}><Trash2 size={14}/></button>
+        {!!chosen.length && <button disabled={working} aria-label="取消选择" onClick={() => resetSelection()}><X size={14}/></button>}
       </div>
       {error && <div className="file-error">{error}</div>}
       <div className="file-entry-list">
@@ -382,14 +479,49 @@ export function WorkspaceFiles({
           </div>
         ) : (
           entries.map((entry) => (
-            <div key={entry.name} className="file-entry">
+            <div key={entry.name} className={"file-entry" + (selected.has(entry.name) ? " fs-selected" : "") +
+                (over === entry.path ? " fs-over" : "")}
+              {...dropTarget(entry.type === "directory" && !entry.link ? entry.path : null)}
+              onContextMenu={e => {
+                if (entry.link || dropBlocked) return;
+                e.preventDefault();
+                if (!selected.has(entry.name) || chosen.length < 2) { resetSelection(); setMenu(entry); }
+              }}>
+              <label className="fs-check" title="拖动连续选择，Shift 连选，Ctrl / ⌘ 多选"
+                onMouseDown={e => {
+                  if (entry.link || dropBlocked || e.button !== 0) return;
+                  sweep.current = {from:available.indexOf(entry),add:!selected.has(entry.name),before:selected};
+                }}
+                onMouseEnter={e => {
+                  if (e.buttons !== 1) { sweep.current = null; return; }
+                  const stroke = sweep.current;
+                  if (!stroke || entry.link || dropBlocked) return;
+                  const end = available.indexOf(entry);
+                  const next = new Set(stroke.before);
+                  for (const item of available.slice(Math.min(stroke.from,end), Math.max(stroke.from,end)+1)) {
+                    if (stroke.add) next.add(item.name); else next.delete(item.name);
+                  }
+                  setSelected(next); setMenu(null); setAction(undefined);
+                }}>
+                <input type="checkbox" aria-label={"选择 " + entry.name} disabled={!!dropBlocked || entry.link}
+                  checked={selected.has(entry.name)}
+                  onChange={e => toggle(entry,(e.nativeEvent as MouseEvent).shiftKey)}/>
+              </label>
               <button
-                className="file-entry-main" disabled={working}
-                onClick={() =>
-                  entry.type === "directory"
-                    ? void load(entry.path)
-                    : onOpenFile(entry)
-                }
+                className="file-entry-main" disabled={working || loading}
+                draggable={!entry.link && !dropBlocked}
+                onDragStart={e => {
+                  const group = selected.has(entry.name) ? chosen : [entry];
+                  e.dataTransfer.effectAllowed = "copyMove";
+                  e.dataTransfer.setData("application/x-codex-files", String(group.length));
+                  setDrag(group);
+                }}
+                onDragEnd={() => { setDrag([]); setOver(""); }}
+                onClick={e => {
+                  if (e.ctrlKey || e.metaKey || e.shiftKey) toggle(entry, e.shiftKey);
+                  else if (entry.type === "directory") void load(entry.path);
+                  else onOpenFile(entry);
+                }}
                 title={entry.path}
               >
                 <FileIcon entry={entry} />
@@ -415,7 +547,7 @@ export function WorkspaceFiles({
               )}
               {!entry.link && <button className="file-copy-button" disabled={!!dropBlocked}
                 title="更多操作" aria-label={"更多操作 " + entry.name}
-                onClick={() => { setAction(undefined);setMenu(entry);setName("");setError(""); }}>
+                onClick={() => { resetSelection();setMenu(entry);setName(""); }}>
                 <MoreHorizontal size={16}/>
               </button>}
             </div>

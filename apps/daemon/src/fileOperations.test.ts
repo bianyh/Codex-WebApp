@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, symlink, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -30,3 +30,35 @@ it("creates, edits, checks conflicts, round-trips ZIPs and verifies delete confi
     for (const name of ["..",".","a/b","a\\b",""]) expect(operation.safeParse({parent,name,action:"create"}).success).toBe(false);
   } finally { await rm(parent,{recursive:true,force:true}); }
 }, 20000);
+
+it("packs multiple roots and moves a selection only after validating every destination", async () => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), "batch files "));
+  try {
+    const run = (action:string, extra = {}) => operateFile(operation.parse({action, parent, name:"一.txt", names:["一.txt","docs"], ...extra}),parent);
+    await writeFile(path.join(parent,"一.txt"),"one");
+    await mkdir(path.join(parent,"docs"));
+    await writeFile(path.join(parent,"docs","a"),"two");
+    if (process.platform !== "win32") await symlink(parent,path.join(parent,"docs","loop"));
+    const result = await run("compress",{output:"合并.zip"});
+    expect(result.skipped).toBe(process.platform === "win32" ? 0 : 1);
+    await expect(run("compress",{output:"合并.zip"})).rejects.toThrow();
+    await run("extract",{name:"合并.zip",output:"output"});
+    expect(await readFile(path.join(parent,"output","一.txt"),"utf8")).toBe("one");
+    expect(await readFile(path.join(parent,"output","docs","a"),"utf8")).toBe("two");
+    await expect(run("move",{destination:"docs"})).rejects.toThrow();
+    await rm(path.join(parent,"output","一.txt"));
+    await expect(run("move",{destination:"output"})).rejects.toThrow("已存在");
+    await mkdir(path.join(parent,"target"));
+    await run("move",{destination:"target"});
+    const items = await Promise.all(["一.txt","docs"].map(async name => {
+      const confirm = path.join(parent,"target",name);
+      const info = await stat(confirm);
+      return { name,confirm,modifiedAt:info.mtime.toISOString(),type:info.isDirectory() ? "directory" : "file" };
+    }));
+    const del = (list:typeof items) => run("delete",{parent:path.join(parent,"target"),...items[0]!,items:list});
+    await expect(del([items[0]!,{ ...items[1]!,confirm:"bad"}])).rejects.toThrow();
+    expect(await readFile(items[0]!.confirm,"utf8")).toBe("one");
+    await del(items);
+    await expect(stat(items[0]!.confirm)).rejects.toThrow();
+  } finally {await rm(parent,{recursive:true,force:true});}
+},20000);

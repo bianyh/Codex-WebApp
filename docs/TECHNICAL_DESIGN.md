@@ -872,3 +872,4 @@ Codex version | schema generation | initialize | thread | turn | approvals | dif
 - POST /api/threads/:threadId/pin 保存有序线程 ID，最近列表首页补齐分页外的置顶会话。用户消息同时从发送草稿和 Codex 历史记录还原附件，浏览器通过鉴权文件接口读取本地内容。
 - POST /api/fs/operate 在规范化父目录中创建文件、确认删除或执行 ZIP 操作。ZIP 由本机 Python 3.8+ 子进程处理，解压到新目录，拒绝路径穿越与符号链接，最多 10 万项、总展开大小不超过 16 GiB 和剩余空间。
 - POST /api/fs/save 核对读取时的 SHA-256 版本，同目录写入临时文件后替换目标。版本冲突保留浏览器草稿。
+- /api/fs/operate 兼容单文件调用。compress 和 move 接受同一父目录内的 names，最多 1000 个不重复的条目。压缩清单从标准输入传给本地进程，在同目录完成临时 ZIP 后用硬链接发布，防止覆盖。目录内的链接和特殊文件计入 skipped。移动前验证目标、同名冲突、设备及目录包含关系。批量删除逐项确认规范路径、类型和修改时间。移动和删除在全部预检通过后依次执行，系统错误可能导致部分完成。

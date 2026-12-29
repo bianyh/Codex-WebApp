@@ -784,3 +784,41 @@ test("edit a file and require confirmation before deleting a directory", async (
   await expect.poll(()=>removed).toBe(folder.path);
   expect(errors).toEqual([]);
 });
+
+for (const width of [1440,390]) test("batch file actions and ZIP selection at " + width, async ({page}) => {
+  await page.setViewportSize({width,height:850});
+  const {panel,tab,mutations,errors} = await open(page);
+  const entries = ["docs","a.txt","b.txt","c.txt","归档.zip"].map((name,i) => ({
+    name,path:"/tmp/"+name,type:i ? "file":"directory",kind:i ? "text":"directory",size:1,modifiedAt:"t",
+  }));
+  await page.route("**/api/fs/list*", route => route.fulfill({json:{ok:true,data:{path:"/tmp",root:"/",parent:"/",entries}}}));
+  await tab("Files");
+  await panel.getByTitle("刷新",{exact:true}).click();
+  await panel.getByLabel("选择 a.txt").check();
+  if (width > 1000) {
+    await panel.getByTitle("/tmp/c.txt",{exact:true}).click({modifiers:["Shift"]});
+    await expect(panel.getByLabel("选择 b.txt")).toBeChecked();
+    await panel.getByTitle("/tmp/a.txt",{exact:true}).dragTo(panel.getByTitle("/tmp/docs",{exact:true}));
+    await expect(panel.getByLabel("目标文件夹")).toHaveValue("/tmp/docs");
+    expect(mutations.filter(m=>m.url==="/api/fs/operate")).toHaveLength(0);
+    await panel.getByText("确认移动",{exact:true}).click();
+    await expect(panel.getByText("已移动 3 项")).toBeVisible();
+    expect(mutations.at(-1)?.body.names).toEqual(["a.txt","b.txt","c.txt"]);
+    await panel.getByLabel("选择 a.txt").check();
+  }
+  await panel.getByLabel("选择 docs").check();
+  const zip = panel.locator(".fs-batch button").first();
+  if (width > 1000) await panel.getByTitle("/tmp/a.txt",{exact:true}).dragTo(zip);
+  else await zip.click();
+  const input = panel.getByLabel("压缩为 ZIP名称");
+  await expect(input).toHaveValue("归档 (2).zip");
+  await input.fill("my archive");
+  await panel.getByText("压缩为 ZIP",{exact:true}).click();
+  await expect(panel.getByText("已创建 my archive.zip")).toBeVisible();
+  expect(mutations.at(-1)?.body).toMatchObject({names:["docs","a.txt"],output:"my archive.zip"});
+  await panel.getByLabel("筛选当前目录").fill(".txt");
+  await panel.getByLabel("全选当前列表").check();
+  await expect(panel.locator(".fs-selected")).toHaveCount(3);
+  expect(await panel.locator(".workspace-files").evaluate(el=>el.scrollWidth-el.clientWidth)).toBe(0);
+  expect(errors).toEqual([]);
+});
