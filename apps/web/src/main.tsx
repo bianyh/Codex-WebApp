@@ -60,6 +60,7 @@ import {
   PanelRight,
   PanelRightClose,
   Paperclip,
+  Pin,
   Pause,
   PencilLine,
   Play,
@@ -123,7 +124,7 @@ import { permissionsFromRuntime } from "../../daemon/src/permissions";
 import { CopyButton } from "./CopyButton";
 import { BranchDialog } from "./BranchDialog";
 import type { ThreadForkInput } from "../../daemon/src/threadFork";
-import { itemStartedAtFromRaw, runtimeSettingsFromRaw, structuredItem } from "../../daemon/src/runtimeMapping";
+import { userAttachments, itemStartedAtFromRaw, runtimeSettingsFromRaw, structuredItem } from "../../daemon/src/runtimeMapping";
 import "./styles.css";
 import "katex/dist/katex.min.css";
 
@@ -402,6 +403,7 @@ function itemTimestamp(item: Item): string {
 }
 
 function ThreadDrawer({
+  pinned, onPin,
   threads,
   selected,
   onSelect,
@@ -419,6 +421,7 @@ function ThreadDrawer({
   onMore,
   onRefresh,
 }: {
+  pinned: string[]; onPin: (id: string, value: boolean) => void;
   threads: Thread[];
   selected: string | null;
   onSelect: (id: string) => void;
@@ -436,7 +439,9 @@ function ThreadDrawer({
   onMore: () => void;
   onRefresh: () => void;
 }) {
-  const filtered = threads;
+  const order = new Map(pinned.map((id, i) => [id, i]));
+  const filtered = archived || !pinned.length ? threads : [...threads].sort((a,b) =>
+    (order.get(a.id) ?? pinned.length) - (order.get(b.id) ?? pinned.length));
   return (
     <aside id="thread-sidebar" className={`drawer ${open ? "open" : ""}`}>
       <div className="drawer-top">
@@ -471,8 +476,8 @@ function ThreadDrawer({
       </div>
       <div className="thread-list">
         {filtered.map((thread) => (
+          <div key={thread.id} className="thread-line">
           <button
-            key={thread.id}
             className={`thread-row ${selected === thread.id ? "selected" : ""}`}
             onClick={() => {
               onSelect(thread.id);
@@ -486,6 +491,13 @@ function ThreadDrawer({
             </span>
             <StatusPill status={thread.status} />
           </button>
+          {!archived && <button className="pin-thread" aria-pressed={order.has(thread.id)}
+            title={order.has(thread.id) ? "取消置顶" : "置顶"}
+            aria-label={order.has(thread.id) ? "取消置顶" : "置顶"} aria-description={thread.title}
+            onClick={() => onPin(thread.id, !order.has(thread.id))}>
+            {order.has(thread.id) ? <Pin size={14} fill="currentColor"/> : <Pin size={14}/>}
+          </button>}
+          </div>
         ))}
         {filtered.length === 0 && (
           <div className="empty-small">没有匹配的线程</div>
@@ -547,6 +559,15 @@ function TimelineItemContent({ isTask, folded, onToggleReply, item, cwd, isLastU
             )}
             {branchButton}
           </div>
+          {!!item.attachments?.length && <div className="sent-files">
+            {item.attachments.map((a, i) => {
+              const entry = { ...fileEntryFromPath(a.path), name: a.name, kind: a.kind === "file" ? fileEntryFromPath(a.path).kind : a.kind, imageData: a.data };
+              return <button key={i} title={a.name} onClick={() => onOpenFile?.(entry)}>
+                {a.kind === "image" ? <img loading="lazy" src={a.data || "/api/fs/raw?path=" + encodeURIComponent(a.path)} alt={a.name}/> : <FileIcon size={16}/>}
+                <span>{a.name}</span>
+              </button>;
+            })}
+          </div>}
           <div className="prose">
             <MessageMarkdown text={item.text ?? ""} cwd={cwd} onOpenFile={onOpenFile} />
           </div>
@@ -1290,6 +1311,7 @@ function App() {
   const [threads, setThreads] = useState<Thread[]>([]);
   const paginatedThreadList = useRef(false);
   const [advanced, setAdvanced] = useState(false);
+  const [pinned, setPinned] = useState<string[]>([]);
   const [threadQuery, setThreadQuery] = useState("");
   const [archivedThreads, setArchivedThreads] = useState(false);
   const [threadCursor, setThreadCursor] = useState<string | null>(null);
@@ -1467,8 +1489,9 @@ function App() {
     const generation = ++threadListGeneration.current;
     const params = new URLSearchParams({ page: "true", archived: String(archivedThreads), search: threadQuery });
     if (cursor) params.set("cursor", cursor);
-    const response = await api<Thread[] | { threads: Thread[]; nextCursor: string | null }>(`/api/threads?${params}`);
+    const response = await api<Thread[] | { threads: Thread[]; pinned?: string[]; nextCursor: string | null }>(`/api/threads?${params}`);
     if (generation !== threadListGeneration.current) return;
+    if (!Array.isArray(response) && response.pinned) setPinned(response.pinned);
     const value = (Array.isArray(response) ? response : response.threads).filter((thread) => !unavailableThreadIds.current.has(thread.id));
     const preserveTail = background && paginatedThreadList.current;
     const recentFirst = (a: Thread, b: Thread) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
@@ -1877,6 +1900,7 @@ function App() {
                         ? "user"
                         : "unknown",
           title: rawType === "commandExecution" ? "Command" : rawType === "fileChange" ? `${changes.length || 1} file change${changes.length === 1 ? "" : "s"}` : rawType === "reasoning" ? "Reasoning" : typeof raw.tool === "string" ? raw.tool : typeof raw.name === "string" ? raw.name : rawType,
+          ...(rawType === "userMessage" ? userAttachments(raw.content) : {}),
           text: (textFromRawItem(raw) ?? summary) || undefined,
           command: typeof raw.command === "string" ? raw.command : undefined,
           output:
@@ -2108,10 +2132,8 @@ function App() {
         };
       });
     } else {
-      const optimisticItem = createOptimisticUserItem(
-        text,
-        outgoingAttachments.map((attachment) => attachment.name),
-      );
+      const optimisticItem = createOptimisticUserItem(text);
+      optimisticItem.attachments = outgoingAttachments;
       setSnapshot((current) => current
         ? { ...current, items: [...current.items, optimisticItem] }
         : current);
@@ -2282,6 +2304,11 @@ function App() {
           setSelected(hit.id);
         }}/>}
       <ThreadDrawer
+        pinned={pinned} onPin={(id, value) => {
+          void api<string[]>("/api/threads/" + encodeURIComponent(id) + "/pin", {
+            method: "POST", body: JSON.stringify({ pinned: value }),
+          }).then(setPinned).catch(e => setError(e.message));
+        }}
         onAdvanced={() => setAdvanced(true)}
         threads={threads}
         selected={selected}

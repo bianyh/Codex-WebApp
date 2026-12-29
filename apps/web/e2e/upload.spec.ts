@@ -128,6 +128,10 @@ test("the composer accepts multiple dropped files and keeps text drags native", 
   const attachments = composer.getByLabel("已添加附件");
   await expect(attachments.getByText("照片.png")).toBeVisible();
   await expect(attachments.getByText("说明.txt")).toBeVisible();
+  await composer.getByRole("button", {name:"发送",exact:true}).click();
+  await expect(page.locator(".sent-files")).toContainText("说明.txt");
+  await page.locator(".sent-files img").click();
+  await expect(page.locator(".preview-window")).toBeVisible();
   await expect(composer.getByRole("progressbar")).toHaveCount(0);
 });
 

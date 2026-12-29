@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, realpath, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -409,6 +409,10 @@ requires_openai_auth = false
   assert.equal((await fetch(`${base}/api/threads/${randomUUID()}`, { headers: { cookie } })).status, 404);
   console.log(`Fast indexed thread list: ${fastListMs} ms; authenticated background reconciliation: passed`);
   const controlSend = (action) => controlSocket.send(JSON.stringify({ threadId: controlId, ...action }));
+  const pinUrl = "/api/threads/" + controlId + "/pin";
+  assert.deepEqual(await http(pinUrl, "POST", { pinned: true }), [controlId]);
+  assert.deepEqual((await http("/api/threads?page=true")).pinned, [controlId]);
+  assert.deepEqual(await http(pinUrl, "POST", { pinned: false }), []);
   nextProviderDelay = 3000;
   controlSend({ type: "start_turn", text: "Queue blocker", model: "smoke-model", effort: "persistent", serviceTier: "default", mode: "plan" });
   await until(() => controlEvents.some((event) => event.event?.method === "turn/started"), "plan turn start");
@@ -437,8 +441,13 @@ requires_openai_auth = false
   const firstComplete = await until(() => controlEvents.find((event) => event.event?.method === "turn/completed"), "plan turn completion");
   assert.equal(firstComplete.event.params.turn.status, "completed");
   assert.ok(controlEvents.some((event) => event.event?.method === "thread/settings/updated" && event.event.params.threadSettings.collaborationMode.mode === "plan"));
-  controlSend({ type: "queue_turn", text: "Drain with saved settings", model: "smoke-model", effort: "medium", mode: "default", serviceTier: "default" });
+  const photo = path.join(dataDir, "uploads", "photo.png");
+  await writeFile(photo, await readFile(path.join(repo, "apps/web/src/murasame-32.png")));
+  controlSend({ type: "queue_turn", text: "Drain with saved settings", model: "smoke-model", effort: "medium", mode: "default", serviceTier: "default",
+    attachments: [{ name: "photo.png", path: photo, mime: "image/png" }, { name: "note.txt", path: attachmentPath, mime: "text/plain" }] });
   await until(() => controlEvents.filter((event) => event.event?.method === "turn/completed").length === 2, "queue drain");
+  const sent = (await http("/api/threads/" + controlId)).items.filter(item => item.kind === "user").at(-1);
+  assert.deepEqual(sent.attachments?.map(a => a.kind).sort(), ["file","image"]);
   assert.equal((await http(queueUrl)).length, 0);
   assert.ok(controlEvents.some((event) => event.event?.method === "thread/settings/updated" && event.event.params.threadSettings.collaborationMode.mode === "default"));
   const controls = `/api/threads/${controlId}/control`;

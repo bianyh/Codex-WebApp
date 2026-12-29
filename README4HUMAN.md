@@ -316,3 +316,9 @@ This repository currently does not include an open-source license. Until the own
 Settings → 新会话默认设置 stores preferences per browser. New conversations prefer a configured, signed-in, available official account, falling back to API when unavailable. You can pin either account. The initial defaults are **full access, no approval, medium reasoning**. This allows commands with the service user's filesystem and network privileges without confirmation. Select read-only or workspace-write and on-request before creating threads on sensitive systems. Existing conversations are unchanged.
 
 The filter button beside the sidebar search field opens 高级搜索. Search visible message text through Codex thread/search or search titles via thread/list. Folder substring, account, archive and local update date filters can be combined. Blank keywords search metadata only. Load more for older matches. The optional Codex helper uses a separate ephemeral read-only thread and sends up to five search prompts to the selected provider for keyword and folder suggestions. Results are retrieved locally, not sent to the planner. This uses model quota.
+
+### 会话置顶与文件管理
+
+点击左栏图钉置顶或取消置顶。置顶顺序在服务器保存，归档时自动取消。发送后的图片和文件可在用户消息中点击预览，历史附件需要原文件仍可访问。
+
+在 Files 顶部新建文件或文件夹，用条目右侧的「…」压缩、解压或删除。删除需要确认，删除文件夹会永久删除全部内容。ZIP 操作需要服务器安装 Python 3.8 或更高版本（Linux 使用 python3，Windows 使用 python），输出不能覆盖已有文件或目录。打开不超过 5 MiB 的受支持 UTF-8 文本、代码或 Markdown 文件后，点击「编辑」即可修改并保存。

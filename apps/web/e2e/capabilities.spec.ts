@@ -750,3 +750,37 @@ for (const denied of [false, true]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("edit a file and require confirmation before deleting a directory", async ({page}) => {
+  const {panel,tab,errors} = await open(page);
+  const file = {name:"note.md",path:"/tmp/note.md",type:"file",kind:"markdown",size:10,modifiedAt:"a"};
+  const folder = {name:"docs",path:"/tmp/docs",type:"directory",kind:"directory",size:0,modifiedAt:"a"};
+  let saved = "", removed = "";
+  await page.route("**/api/fs/list*", route => route.fulfill({json:{ok:true,data:{path:"/tmp",root:"/",parent:"/",entries:[file,folder]}}}));
+  await page.route("**/api/fs/content*", route => route.fulfill({json:{ok:true,data:{...file,content:"old",revision:"r"}}}));
+  await page.route("**/api/fs/save", route => {
+    saved = route.request().postDataJSON().content;
+    return route.fulfill({json:{ok:true,data:{revision:"new",size:3}}});
+  });
+  await page.route("**/api/fs/operate", route => {
+    removed = route.request().postDataJSON().confirm;
+    return route.fulfill({json:{ok:true,data:{path:removed}}});
+  });
+  await tab("Files");
+  await panel.getByTitle("刷新",{exact:true}).click();
+  await panel.getByTitle(file.path,{exact:true}).click();
+  const preview = page.locator(".preview-window");
+  await preview.getByText("编辑",{exact:true}).click();
+  await preview.getByLabel("编辑文件内容").fill("new");
+  await preview.getByText("保存",{exact:true}).click();
+  await expect(preview).toContainText("new");
+  expect(saved).toBe("new");
+  await preview.getByTitle("关闭",{exact:true}).click();
+  await panel.getByLabel("更多操作 docs").click();
+  await panel.getByText("删除",{exact:true}).click();
+  await expect(panel).toContainText("此文件夹及全部内容");
+  expect(removed).toBe("");
+  await panel.getByText("确认删除",{exact:true}).click();
+  await expect.poll(()=>removed).toBe(folder.path);
+  expect(errors).toEqual([]);
+});

@@ -79,6 +79,7 @@ export type ThreadSummary = {
 };
 
 export type TimelineItem = {
+  attachments?: Array<Pick<TurnAttachment, "path" | "name" | "kind"> & { data?: string }>;
   id: string;
   turnId?: string;
   deferredProcess?: boolean;

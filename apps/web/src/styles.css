@@ -907,3 +907,25 @@ html[data-theme="light"] .agent-history .diff-preview { color: #236742; }
   .composer-grip { height: 26px; }
   .composer textarea { font-size: 16px; }
 }
+
+.thread-line { display: flex; align-items: center; }
+.thread-line .thread-row { flex: 1; min-width: 0; }
+.pin-thread { display:grid; place-items:center; padding:0; height:34px; width:26px; flex:none; border:0; border-radius:6px; background:transparent; color:var(--muted); }
+.pin-thread:hover, .pin-thread[aria-pressed=true] { color:var(--blue); background:var(--panel-2); }
+@media (hover:hover) {
+  .thread-line:not(:hover) .pin-thread[aria-pressed=false]:not(:focus-visible) { opacity:.48; }
+}
+.file-ops, .file-ops form { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
+.file-ops { margin:6px 9px; padding:9px; border-radius:8px; border:1px solid var(--line); background:var(--panel-2); font-size:12px; }
+.file-ops form { flex:1; min-width:130px; }
+.file-ops strong, .file-ops p { flex-basis:100%; margin:0 0 5px; overflow-wrap:anywhere; color:var(--soft); }
+.file-ops input { width:100%; min-width:0; border:1px solid var(--line); border-radius:5px; background:var(--bg); color:var(--soft); padding:8px; }
+.file-ops button, .edit-command { border:1px solid var(--line); background:var(--panel); border-radius:6px; color:var(--blue); font-size:12px; padding:6px 9px; white-space:nowrap; }
+.file-ops .danger { color:var(--red); }
+.file-ops button:hover, .edit-command:hover { border-color:currentColor; }
+.file-editor { flex:1; min-height:0; width:100%; padding:16px; border:0; resize:none; outline:none; tab-size:4; color:var(--soft); background:var(--bg); font:14px/1.6 ui-monospace,monospace; }
+.sent-files { display:flex; gap:8px; flex-wrap:wrap; margin:6px 0 9px; }
+.sent-files button { display:flex; align-items:center; gap:8px; border:1px solid var(--line); background:var(--panel-2); color:var(--soft); border-radius:9px; padding:6px 9px; max-width:min(100%,270px); }
+.sent-files button:hover { border-color:var(--blue); }
+.sent-files img { width:84px; height:70px; object-fit:contain; border-radius:5px; }
+.sent-files span { font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

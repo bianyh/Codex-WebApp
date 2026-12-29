@@ -7,7 +7,7 @@ import { CodexFrameTooLarge, CodexJsonlReader } from "./codexJsonl.js";
 import type { AdapterCapabilities, ConsoleEvent, Goal, ModelOption, PendingRequest, ThreadSnapshot, ThreadSummary, TimelineItem, ThreadStatus, TurnInput } from "./types.js";
 import { config } from "./config.js";
 import { goalFromRaw, goalUpdateSchema, type GoalUpdate } from "./goal.js";
-import { hiddenAgentMessageNotice, inlineImageResult, itemStartedAtFromRaw, mapTokenUsage, runtimeSettingsFromRaw, structuredItem, timestampToIso } from "./runtimeMapping.js";
+import { userAttachments, hiddenAgentMessageNotice, inlineImageResult, itemStartedAtFromRaw, mapTokenUsage, runtimeSettingsFromRaw, structuredItem, timestampToIso } from "./runtimeMapping.js";
 import { executionParams, permissionUpdateSchema, type LiveSettings } from "./executionSettings.js";
 import { permissionsFromRuntime, type PermissionUpdate } from "./permissions.js";
 import { isWindows, resolveCommandForSpawn, terminateProcessTree } from "./platform.js";
@@ -158,7 +158,7 @@ function mapTimelineItem(raw: unknown, fallbackCreatedAt?: string): TimelineItem
   const createdAt = itemStartedAtFromRaw(value) ?? fallbackCreatedAt;
   const structured = structuredItem(value);
   if (structured?.kind) return { id, kind: structured.kind, createdAt, ...structured };
-  if (type === "userMessage") return { id, kind: "user", createdAt, text: textFromContent(value.content) };
+  if (type === "userMessage") return { id, kind: "user", createdAt, ...userAttachments(value.content), text: textFromContent(value.content) };
   if (type === "agentMessage") return { id, kind: "agent", createdAt, text: hiddenAgentMessageNotice(value) ?? (typeof value.text === "string" ? value.text : textFromContent(value.content)), status: typeof value.phase === "string" ? value.phase : undefined };
   if (type === "reasoning") return { id, kind: "reasoning", createdAt, text: typeof value.text === "string" ? value.text : textFromContent(value.summary) || textFromContent(value.content), title: "Reasoning" };
   if (type === "commandExecution" || type === "command_execution") return { id, kind: "command", createdAt, command: typeof value.command === "string" ? value.command : undefined, output: typeof value.aggregatedOutput === "string" ? value.aggregatedOutput : typeof value.output === "string" ? value.output : undefined, status: typeof value.status === "string" ? value.status : undefined, title: "Command", exitCode: typeof value.exitCode === "number" ? value.exitCode : undefined, durationMs: typeof value.durationMs === "number" ? value.durationMs : undefined };

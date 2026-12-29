@@ -866,3 +866,9 @@ Codex version | schema generation | initialize | thread | turn | approvals | dif
 - 默认不向公网暴露 app-server；日志和数据库不包含明文密码及 Codex token。
 - 在手机、平板和桌面视口下没有横向溢出、遮挡或无法点击的主要控件。
 - Codex 升级后，协议冒烟测试能够明确报告兼容或不兼容，而不是静默产生错误状态。
+
+### 会话置顶、附件与文件写入
+
+- POST /api/threads/:threadId/pin 保存有序线程 ID，最近列表首页补齐分页外的置顶会话。用户消息同时从发送草稿和 Codex 历史记录还原附件，浏览器通过鉴权文件接口读取本地内容。
+- POST /api/fs/operate 在规范化父目录中创建文件、确认删除或执行 ZIP 操作。ZIP 由本机 Python 3.8+ 子进程处理，解压到新目录，拒绝路径穿越与符号链接，最多 10 万项、总展开大小不超过 16 GiB 和剩余空间。
+- POST /api/fs/save 核对读取时的 SHA-256 版本，同目录写入临时文件后替换目标。版本冲突保留浏览器草稿。

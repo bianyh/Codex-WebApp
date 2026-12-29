@@ -144,3 +144,20 @@ export function quotasFromRaw(raw: unknown): { available: boolean; ordinaryUsage
   return { available: true, ordinaryUsageAllowed: typeof value.ordinaryUsageAllowed === "boolean" ? value.ordinaryUsageAllowed : null,
     entries: buckets.map((raw, index) => { const bucket = record(raw); return { id: str(bucket.limitId) ?? String(index), name: str(bucket.limitName ?? bucket.limitId) ?? "Codex", planType: str(bucket.planType), reached: str(bucket.rateLimitReachedType), primary: window(bucket.primary), secondary: window(bucket.secondary) }; }) };
 }
+
+export function userAttachments(content: unknown): Pick<TimelineItem, "attachments"> {
+  const attachments: NonNullable<TimelineItem["attachments"]> = [];
+  if (Array.isArray(content)) for (const value of content) {
+    const entry = record(value);
+    if (entry.type === "image") {
+      const data = typeof entry.url === "string" && entry.url.length < 16 * 1024 * 1024 ? inlineImageData(entry.url) : undefined;
+      if (data) attachments.push({ name: "图片", kind: "image", path: "", data });
+      continue;
+    }
+    if (!["localImage", "localAudio", "mention"].includes(String(entry.type)) || typeof entry.path !== "string"
+      || !/^(?:\/|[a-z]:[\\/])/i.test(entry.path)) continue;
+    const name = str(entry.name) || entry.path.split(/[\\/]/).pop()?.replace(/^[a-f0-9-]{36}--/, "") || "附件";
+    attachments.push({ path: entry.path, name, kind: entry.type === "localImage" ? "image" : entry.type === "localAudio" ? "audio" : "file" });
+  }
+  return attachments.length ? { attachments } : {};
+}

@@ -19,7 +19,7 @@ import {
   FileText,
   Film,
   Folder,
-  FolderPlus,
+  FolderPlus, FilePlus, MoreHorizontal,
   LoaderCircle,
   Music,
   Presentation,
@@ -56,6 +56,8 @@ export type FsEntry = {
     | "presentation"
     | "binary";
   pdfPage?: number;
+  link?: boolean;
+  imageData?: string;
   size: number;
   modifiedAt: string;
   hidden: boolean;
@@ -68,6 +70,7 @@ type FsListing = {
   truncated: boolean;
 };
 type TextContent = {
+  revision?: string;
   path: string;
   name: string;
   kind: "text" | "markdown";
@@ -186,6 +189,11 @@ export function WorkspaceFiles({
   changedFiles?: Array<{ path: string; status?: string }>;
   onOpenFile: (entry: FsEntry) => void;
 }) {
+  const [menu, setMenu] = useState<FsEntry | null>(null);
+  const [action, setAction] = useState<"create" | "folder" | "compress" | "extract" | "delete">();
+  const [name, setName] = useState("");
+  const [working, setWorking] = useState(false);
+  const labels = { create:"新建文件", folder:"新建文件夹", compress:"压缩为 ZIP", extract:"解压到新文件夹", delete:"确认删除" };
   const [listing, setListing] = useState<FsListing | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -195,6 +203,7 @@ export function WorkspaceFiles({
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const load = async (target?: string) => {
+    setAction(undefined); setMenu(null);
     setLoading(true);
     setError("");
     try {
@@ -231,7 +240,23 @@ export function WorkspaceFiles({
       if (uploadInputRef.current) uploadInputRef.current.value = "";
     }
   };
-  const dropBlocked = !listing || loading ? "请等待当前目录加载完成" : uploading ? "请等待当前文件上传完成" : undefined;
+  const submit = async () => {
+    if (!action || !listing || working) return;
+    setWorking(true);
+    setError("");
+    try {
+      const parent = listing.path;
+      if (action === "folder") await post("/api/fs/directories", { parent, name });
+      else await post("/api/fs/operate", {
+        parent, action, name: menu?.name ?? name, output: name,
+        confirm: menu?.path, modifiedAt: menu?.modifiedAt, type: menu?.type,
+      });
+      if (name.startsWith(".")) setShowHidden(true);
+      await load(parent);
+    } catch (e) { setError((e as Error).message); }
+    finally { setWorking(false); }
+  };
+  const dropBlocked = !listing || loading || working ? "请等待当前目录加载完成" : uploading ? "请等待当前文件上传完成" : undefined;
   const fileDrop = useFileDrop((files) => void uploadFiles(files), setError, dropBlocked);
   const copyAbsolutePath = async (entry: FsEntry) => {
     try {
@@ -255,14 +280,14 @@ export function WorkspaceFiles({
       <div className="file-toolbar">
         <button
           className="mini-tool"
-          disabled={!listing?.parent}
+          disabled={working || !listing?.parent}
           onClick={() => listing?.parent && void load(listing.parent)}
           title="返回上级"
         >
           <ArrowLeft size={14} />
         </button>
         <button
-          className="file-path-button"
+          className="file-path-button" disabled={working}
           onClick={() => listing && void load(listing.path)}
           title={listing?.path}
         >
@@ -271,10 +296,14 @@ export function WorkspaceFiles({
         <button
           className="mini-tool"
           onClick={() => void load(listing?.path)}
-          title="刷新"
+          title="刷新" disabled={working}
         >
           <RefreshCw className={loading ? "spin" : ""} size={14} />
         </button>
+        {(["create", "folder"] as const).map(a => <button key={a} className="mini-tool" disabled={!!dropBlocked}
+          title={labels[a]} aria-label={labels[a]} onClick={() => { setMenu(null); setAction(a); setName(""); setError(""); }}>
+          {a === "create" ? <FilePlus size={15}/> : <FolderPlus size={15}/>}
+        </button>)}
         <input
           ref={uploadInputRef}
           className="file-upload-input"
@@ -292,6 +321,24 @@ export function WorkspaceFiles({
           {uploading ? <LoaderCircle className="spin" size={14} /> : <Upload size={14} />}
         </button>
       </div>
+      {(menu || action) && <div className="file-ops">
+        {menu && <strong title={menu.path}>{menu.name}</strong>}
+        {!action && menu && <>
+          <button onClick={() => {setAction("compress"); setName(menu.name + ".zip");}}>压缩</button>
+          {menu.type === "file" && /\.zip$/i.test(menu.name) && <button onClick={() => {
+            setAction("extract"); setName(menu.name.slice(0,-4) || "解压文件");
+          }}>解压</button>}
+          <button className="danger" onClick={() => setAction("delete")}>删除</button>
+        </>}
+        {action && <form onSubmit={e => { e.preventDefault(); void submit(); }}>
+          {action === "delete" ? <p>永久删除{menu?.type === "directory" ? "此文件夹及全部内容" : "此文件"}？此操作无法撤销。</p>
+            : <input autoFocus aria-label={labels[action] + "名称"} placeholder={labels[action] + "名称"} value={name}
+              onChange={e => setName(e.target.value)} disabled={working}/>}
+          <button className={action === "delete" ? "danger" : ""} disabled={working || action !== "delete" && !name.trim()}>
+            {working ? "处理中…" : labels[action]}</button>
+        </form>}
+        <button disabled={working} onClick={() => {setAction(undefined); setMenu(null);setError("");}}>取消</button>
+      </div>}
       {uploadProgress && <FileUploadProgress progress={uploadProgress} />}
       {changedFiles?.length ? (
         <div className="changed-files-strip">
@@ -335,9 +382,9 @@ export function WorkspaceFiles({
           </div>
         ) : (
           entries.map((entry) => (
-            <div key={entry.path} className="file-entry">
+            <div key={entry.name} className="file-entry">
               <button
-                className="file-entry-main"
+                className="file-entry-main" disabled={working}
                 onClick={() =>
                   entry.type === "directory"
                     ? void load(entry.path)
@@ -366,6 +413,11 @@ export function WorkspaceFiles({
                   {copiedPath === entry.path ? <Check size={13} /> : <Copy size={13} />}
                 </button>
               )}
+              {!entry.link && <button className="file-copy-button" disabled={!!dropBlocked}
+                title="更多操作" aria-label={"更多操作 " + entry.name}
+                onClick={() => { setAction(undefined);setMenu(entry);setName("");setError(""); }}>
+                <MoreHorizontal size={16}/>
+              </button>}
             </div>
           ))
         )}
@@ -535,8 +587,24 @@ export function FilePreview({
   const [error, setError] = useState("");
   const [copiedPath, setCopiedPath] = useState(false);
   const [officeRequest, setOfficeRequest] = useState<{ url: string; data: Promise<ArrayBuffer> }>();
-  const lineCount = content?.content.split(/\r?\n/).length;
-  const rawUrl = `/api/fs/raw?path=${encodeURIComponent(entry.path)}`;
+  const [draft, setDraft] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const discard = () => draft === undefined || draft === content?.content || window.confirm("放弃尚未保存的修改？");
+  const save = async () => {
+    if (!content || draft === undefined || saving) return;
+    setSaving(true); setError("");
+    const text = content.content.includes("\r\n") ? draft.replace(/\r?\n/g, "\r\n") : draft;
+    try {
+      const updated = await post<Pick<TextContent, "revision" | "size">>("/api/fs/save", {
+        path:content.path, revision:content.revision, content:text,
+      });
+      setContent({ ...content, ...updated, content:text });
+      setDraft(undefined);
+    } catch (e) { setError((e as Error).message); }
+    finally { setSaving(false); }
+  };
+  const lineCount = (draft ?? content?.content)?.split(/\r?\n/).length;
+  const rawUrl = entry.imageData || `/api/fs/raw?path=${encodeURIComponent(entry.path)}`;
   const office = entry.kind === "word" || entry.kind === "presentation" ? entry.kind : undefined;
   const isDocument = entry.kind === "pdf" || Boolean(office);
   const documentUrl = office ? `/api/fs/${office}-preview?path=${encodeURIComponent(entry.path)}` : rawUrl;
@@ -576,7 +644,11 @@ export function FilePreview({
             </span>
           </div>
           <div className="preview-actions">
-            <button
+            {content?.revision && (draft === undefined
+              ? <button className="edit-command" onClick={() => setDraft(content.content)}>编辑</button>
+              : <><button className="edit-command" disabled={saving} onClick={save}>保存</button>
+                <button className="edit-command" disabled={saving} onClick={() => {if (discard()) {setDraft(undefined);setError("");}}}>取消</button></>)}
+            {!entry.imageData && <button
               className="icon-button"
               onClick={() => void copyText(entry.path).then(() => {
                 setCopiedPath(true);
@@ -586,7 +658,7 @@ export function FilePreview({
               aria-label="复制服务器绝对路径"
             >
               {copiedPath ? <Check size={17} /> : <Copy size={17} />}
-            </button>
+            </button>}
             <a
               className="icon-button"
               href={rawUrl}
@@ -595,12 +667,16 @@ export function FilePreview({
             >
               <Download size={17} />
             </a>
-            <button className="icon-button" onClick={onClose} title="关闭">
+            <button className="icon-button" disabled={saving} onClick={() => {if (discard()) onClose();}} title="关闭">
               <X size={19} />
             </button>
           </div>
         </header>
-        <div className={`preview-body preview-${entry.kind}`}>
+        {draft !== undefined && error && <div className="file-error">{error}</div>}
+        {draft !== undefined ? <textarea className="file-editor" aria-label="编辑文件内容" spellCheck={false}
+          autoFocus wrap="off" value={draft} disabled={saving} onChange={e => setDraft(e.target.value)}
+          onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === "s") {e.preventDefault();void save();} }}/>
+          : <div className={`preview-body preview-${entry.kind}`}>
           {loading && (
             <div className="preview-loading">
               <LoaderCircle className="spin" size={18} />
@@ -646,7 +722,7 @@ export function FilePreview({
               </a>
             </div>
           )}
-        </div>
+        </div>}
       </section>
     </div>
   );

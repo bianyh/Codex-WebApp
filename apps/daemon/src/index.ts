@@ -1,3 +1,4 @@
+import { edit, operation, operateFile, revision, saveText } from "./fileOperations.js";
 import { SideChats, sideQuestion } from "./sideChat.js";
 import { TaskRunner } from "./taskRunner.js";
 import { controlInput } from "./turnControl.js";
@@ -733,7 +734,9 @@ async function buildServer(): Promise<void> {
             const directory = path.join(uploadRoot, new Date().toISOString().slice(0, 10));
             await mkdir(directory, { recursive: true, mode: 0o700 });
             const id = randomUUID();
-            const storedPath = path.join(await resolveServerDirectory(directory, config.codexCwd), `${id}${extension}`);
+            const safe = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_");
+            const storedName = Buffer.byteLength(safe) <= 200 && !/[. ]$/.test(safe) ? id + "--" + safe : id + extension;
+            const storedPath = path.join(await resolveServerDirectory(directory, config.codexCwd), storedName);
             const { size } = await saveUpload(request.body, storedPath, request.headers["content-length"]);
             return reply.code(201).send(ok(request, { id, name, path: storedPath, mime, size, kind: uploadKind(mime) }));
           }
@@ -766,6 +769,24 @@ async function buildServer(): Promise<void> {
     } catch (error) { return reply.code(400).send(failure(request, "invalid_path", error instanceof Error ? error.message : "项目路径无效")); }
   });
 
+  daemon.post("/api/fs/operate", async (request, reply) => {
+    if (!(await requireAuth(request, reply))) return;
+    const result = operation.safeParse(request.body);
+    if (!result.success) return reply.code(400).send(failure(request, "invalid_operation", "请检查文件名和操作参数"));
+    try { return ok(request, await operateFile(result.data, config.codexCwd)); }
+    catch (e) {
+      const exists = (e as NodeJS.ErrnoException).code === "EEXIST";
+      return reply.code(exists ? 409 : 400).send(failure(request, "operation_failed", exists ? "同名文件或目录已存在" : (e as Error).message));
+    }
+  });
+  daemon.post("/api/fs/save", { bodyLimit: 32 * 1024 * 1024 }, async (request, reply) => {
+    if (!(await requireAuth(request, reply))) return;
+    try {
+      const data = edit.parse(request.body);
+      return ok(request, await saveText(data, target => ["text","markdown"].includes(fileKind(target))));
+    } catch (e) { return reply.code(409).send(failure(request, "save_failed", (e as Error).message)); }
+  });
+
   daemon.get<{ Querystring: { path?: string } }>("/api/fs/list", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     try {
@@ -776,7 +797,7 @@ async function buildServer(): Promise<void> {
         try {
           const resolved = await resolveServerPath(entryPath, directory);
           const metadata = await stat(resolved);
-          return { name: entry.name, path: resolved, type: metadata.isDirectory() ? "directory" : "file", kind: metadata.isDirectory() ? "directory" : fileKind(resolved), size: metadata.size, modifiedAt: metadata.mtime.toISOString(), hidden: entry.name.startsWith(".") };
+          return { name: entry.name, path: resolved, link: entry.isSymbolicLink(), type: metadata.isDirectory() ? "directory" : "file", kind: metadata.isDirectory() ? "directory" : fileKind(resolved), size: metadata.size, modifiedAt: metadata.mtime.toISOString(), hidden: entry.name.startsWith(".") };
         } catch { return null; }
       }));
       const visible = entries.filter((entry): entry is NonNullable<typeof entry> => Boolean(entry)).sort((left, right) => left.type === right.type ? left.name.localeCompare(right.name) : left.type === "directory" ? -1 : 1);
@@ -879,8 +900,10 @@ async function buildServer(): Promise<void> {
       const kind = fileKind(filePath);
       if (kind !== "text" && kind !== "markdown") return reply.code(415).send(failure(request, "binary_file", "该文件需要使用媒体预览"));
       if (metadata.size > 5 * 1024 * 1024) return reply.code(413).send(failure(request, "file_too_large", "文本文件超过 5 MiB，请下载后查看"));
-      const content = await readFile(filePath, "utf8");
-      return ok(request, { path: filePath, name: path.basename(filePath), kind, size: metadata.size, modifiedAt: metadata.mtime.toISOString(), content });
+      const bytes = await readFile(filePath);
+      const content = bytes.toString("utf8");
+      const editable = !bytes.includes(0) && Buffer.from(content).equals(bytes);
+      return ok(request, { revision: editable ? revision(bytes) : undefined, path: filePath, name: path.basename(filePath), kind, size: metadata.size, modifiedAt: metadata.mtime.toISOString(), content });
     } catch (error) { return reply.code(400).send(failure(request, "read_failed", error instanceof Error ? error.message : "无法读取文件")); }
   });
 
@@ -989,11 +1012,35 @@ async function buildServer(): Promise<void> {
     } finally { planningSearch = false; }
   });
 
+  const pinnedIds = () => z.array(z.string()).catch([]).parse(getState().preferences?.pinnedThreads);
+  async function pinThread(id: string, enabled: boolean) {
+    const ids = pinnedIds().filter(value => value !== id);
+    if (enabled) ids.unshift(id);
+    getState().preferences ??= {};
+    getState().preferences.pinnedThreads = ids;
+    await persistState();
+    broadcast({ type: "thread_index_updated", archived: false });
+    return ids;
+  }
+  daemon.post<{ Params: { threadId: string } }>("/api/threads/:threadId/pin", async (request, reply) => {
+    if (!(await requireAuth(request, reply))) return;
+    const parsed = z.object({ pinned: z.boolean() }).safeParse(request.body);
+    const id = request.params.threadId;
+    if (!parsed.success || (parsed.data.pinned && (!knownThreads.has(id) || archivedIds.has(id))))
+      return reply.code(400).send(failure(request, "invalid_pin", "请先加载未归档的会话"));
+    return ok(request, await pinThread(id, parsed.data.pinned));
+  });
   daemon.get<{ Querystring: { cwd?: string; cursor?: string; archived?: string; search?: string; page?: string } }>("/api/threads", async (request, reply) => {
     if (!(await requireAuth(request, reply))) return;
     try {
       const archived = request.query.archived === "true";
       const page = await codex.listThreadPage({ cwd: request.query.cwd, cursor: request.query.cursor, archived, searchTerm: request.query.search?.slice(0, 200) });
+      const pinned = archived ? [] : pinnedIds();
+      if (!request.query.cursor && !request.query.search && !request.query.cwd && request.query.page === "true") {
+        const missing = pinned.filter(id => !page.threads.some(t => t.id === id));
+        const extra = await Promise.all(missing.map(async id => knownThreads.get(id) ?? await codex.readSummary(id).catch(() => undefined)));
+        page.threads = [...extra.filter((t): t is ThreadSummary => !!t), ...page.threads];
+      }
       const threads = page.threads.map((thread) => {
         if (archived) archivedIds.add(thread.id); else archivedIds.delete(thread.id);
         // Do not make the first screen wait for N rollout tails and /proc owner
@@ -1008,7 +1055,7 @@ async function buildServer(): Promise<void> {
       });
       scheduleThreadActivityRefresh();
       threadIndex.request(archived);
-      return ok(request, request.query.page === "true" ? { threads, nextCursor: page.nextCursor } : threads);
+      return ok(request, request.query.page === "true" ? { threads, pinned, nextCursor: page.nextCursor } : threads);
     } catch (error) { return reply.code(503).send(failure(request, "codex_unavailable", error instanceof Error ? error.message : "Codex 不可用", true)); }
   });
   daemon.post<{ Body: { archived?: boolean } }>("/api/threads/refresh", async (request, reply) => {
@@ -1101,6 +1148,7 @@ async function buildServer(): Promise<void> {
       if ((thread && isTurnActiveStatus((await activityTracker.inspect(thread)).status)) || queuedTurns.get(request.params.threadId)?.length || activeCompactions.has(request.params.threadId)) throw new Error("请先结束活动任务并处理排队指令，再归档线程");
       await codex.forThread(request.params.threadId).archiveThread(request.params.threadId); snapshots.delete(request.params.threadId); knownThreads.delete(request.params.threadId); lastActivities.delete(request.params.threadId);
       archivedIds.add(request.params.threadId);
+      if (pinnedIds().includes(request.params.threadId)) await pinThread(request.params.threadId, false);
       await runner.clear(request.params.threadId);
     }); return ok(request, null); } catch (error) { return reply.code(409).send(failure(request, "archive_failed", error instanceof Error ? error.message : "无法归档线程", true)); }
   });

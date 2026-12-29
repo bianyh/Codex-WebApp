@@ -172,3 +172,12 @@ for (const mobile of [false, true]) test("advanced content search and assistant 
   await expect(page.locator(".topbar-title")).toContainText("Thread saved");
   expect(errors).toEqual([]);
 });
+
+test("pin a thread without opening it", async ({ page }) => {
+  await setup(page);
+  await page.route("**/api/threads/saved/pin", route => route.fulfill({ json: { ok:true, data:["saved"] } }));
+  const saved = page.locator(".thread-line").filter({hasText:"Thread saved"}).first();
+  await saved.getByRole("button", {name:"置顶", exact:true}).click();
+  await expect(page.locator(".thread-row").first()).toContainText("Thread saved");
+  await expect(saved.getByRole("button", {name:"取消置顶"})).toBeVisible();
+});
