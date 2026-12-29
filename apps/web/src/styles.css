@@ -864,6 +864,13 @@ html[data-theme="light"] .agent-history .diff-preview { color: #236742; }
   overscroll-behavior: contain;
 }
 .composer textarea[data-manual] { max-height: 60dvh; }
+.resume-button {
+  width: 29px; height: 29px; display: grid; place-items: center; padding: 0;
+  border: 0; border-radius: 5px; color: var(--green); cursor: pointer;
+  background: color-mix(in srgb, var(--green) 14%, transparent);
+}
+.resume-button:hover { background: color-mix(in srgb, var(--green) 26%, transparent); }
+.resume-button:disabled { cursor: wait; }
 .approval-bar ~ .composer textarea { max-height: 24dvh; }
 .composer-grip {
   display: grid; place-items: center; width: 100px; height: 18px; margin: 0 auto;

@@ -83,12 +83,13 @@ export class TaskRunner {
 
   async action(id: string, action: "continue" | "next" | "cancel", turnId: string) {
     const state = this.state(id);
+    // Stop releases normal sends. Its continuation is opt-in and identified
+    // by the latest interrupted Codex turn, even for pre-upgrade history.
+    if (action === "continue" && (state.phase === "idle" || state.phase === "blocked" && state.turnId === turnId))
+      return this.resume(id, state, turnId);
     if (state.turnId !== turnId || !["paused", "network", "retrying", "blocked"].includes(state.phase))
       throw new Error("任务状态已变化");
-    if (action === "continue") {
-      if (state.phase === "blocked") throw new Error("请先检查出错的任务");
-      return this.resume(id, state);
-    }
+    if (action === "continue") return this.resume(id, state);
     if (action === "next" && !this.options.queued(id)) throw new Error("队列为空");
     await this.controls.save(id, action === "cancel" && this.options.queued(id)
       ? { ...state, phase: "blocked", retryAt: undefined } : idle(state.profile, state.auto));
@@ -140,7 +141,7 @@ export class TaskRunner {
     return record((await this.options.codex.forThread(id).conversationTurns(id, 1)).at(-1));
   }
 
-  private async resume(id: string, state: TurnControl) {
+  private async resume(id: string, state: TurnControl, expectedTurnId = state.turnId) {
     const { codex, unavailable } = this.options;
     const server = codex.forThread(id);
     if (state.profile !== codex.profileForThread(id) || !server.connected || unavailable(id) ||
@@ -149,13 +150,14 @@ export class TaskRunner {
     if (state.phase === "retrying" && !server.controlsThread(id)) throw new Error("运行实例已改变，请手动继续");
     await codex.requireLogin(state.profile);
     const latest = await this.latest(id);
-    if (latest.id !== state.turnId || latest.status !== (state.phase === "paused" ? "interrupted" : "failed"))
+    const network = state.phase === "network" || state.phase === "retrying";
+    if (!expectedTurnId || latest.id !== expectedTurnId || latest.status !== (network ? "failed" : "interrupted"))
       throw new Error("上次中断的任务已变化，请检查最新消息");
     if (!await server.tryTakeControl(id) || server.ownsTurn(id) || unavailable(id))
       throw new Error("无法接管正在其他窗口运行的任务");
     // Persist the dispatch barrier first. A lost RPC acknowledgement must
     // never replay an operation that may already be executing.
-    const barrier: TurnControl = { ...state, phase: "running", retryAt: undefined, attempts: state.attempts + 1 };
+    const barrier: TurnControl = { ...state, turnId: expectedTurnId, phase: "running", retryAt: undefined, attempts: state.attempts + 1 };
     await this.controls.save(id, barrier);
     try {
       const result = record(await server.startTurn(id, { text: continuationText, attachments: [] }));
@@ -165,9 +167,9 @@ export class TaskRunner {
       await this.controls.save(id, { ...barrier, turnId });
     } catch (error) {
       const transport = isNetworkFailure(error instanceof Error ? error.message : error);
-      await this.controls.save(id, transport && state.auto && state.phase !== "paused"
+      await this.controls.save(id, !network ? state : transport && state.auto
         ? retry({ ...state, attempts: barrier.attempts })
-        : { ...state, phase: state.phase === "paused" ? "paused" : "network", retryAt: undefined });
+        : { ...state, phase: "network", retryAt: undefined });
       throw error;
     }
   }

@@ -122,6 +122,7 @@ export type PendingRequest = {
 export type ThreadSnapshot = {
   needsSwitchReload?: boolean;
   control?: import("./turnControl.js").TurnControl;
+  lastTurnId?: string;
   lastTurnStatus?: ThreadStatus;
   thread: ThreadSummary;
   historyDetail?: "summary";

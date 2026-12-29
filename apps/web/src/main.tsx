@@ -1313,6 +1313,7 @@ function App() {
   const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(() => storedBoolean("codex-console-right-sidebar-collapsed"));
   const [connection, setConnection] = useState("connecting");
   const [composerDraft] = useState(createDraft);
+  const [resumingStopped, setResumingStopped] = useState(false);
   const setInput = composerDraft.set;
   const composerInitialized = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -1935,7 +1936,9 @@ function App() {
         thread.activitySource = undefined;
       }
       const compaction = (event.method === "item/started" || event.method === "item/completed") && (params.item as { type?: string } | undefined)?.type === "contextCompaction" ? (event.method === "item/completed" ? "completed" : "running") : event.method === "turn/completed" && current.compaction === "running" ? (thread.status === "completed" ? "completed" : "failed") : current.compaction;
-      return { ...current, thread, items, changedFiles, diff, plan, tokenUsage, compaction };
+      const lastTurn = isTerminalTurnEvent || event.method === "turn/started"
+        ? { lastTurnId: eventTurnId ?? currentTurnId, lastTurnStatus: thread.status } : {};
+      return { ...current, ...lastTurn, thread, items, changedFiles, diff, plan, tokenUsage, compaction };
     };
     // React may run an updater after the WebSocket callback has returned.
     setSnapshot((current) => {
@@ -2040,6 +2043,7 @@ function App() {
   const attachmentDrop = useFileDrop((files) => void uploadFiles(files), setError, attachmentDropBlocked);
   const held = taskHeld(snapshot?.control);
   const send = async (enqueue = false) => {
+    if (resumingStopped) return;
     const text = composerDraft.read().trim();
     if (enqueue && !text && !attachments.length) {
       composerRef.current?.focus();
@@ -2188,8 +2192,31 @@ function App() {
   };
   const managed = snapshot?.thread.activitySource !== "external";
   const currentSettings = effectiveSettings(snapshot);
+  const taskCommand = async (body: object, live = false) => {
+    if (!selected || snapshot?.thread.id !== selected) throw new Error("请先打开会话");
+    const control = await api<Snapshot["control"]>("/api/threads/" + encodeURIComponent(selected) + (live ? "/turn-settings" : "/control"), {
+      method: live ? "PATCH" : "POST", body: JSON.stringify(body),
+    });
+    setSnapshot(current => current?.thread.id === selected && current.control === snapshot.control
+      ? { ...current, control: control ?? undefined } : current);
+  };
+  const stoppedTurn = snapshot && snapshot.thread.id === selected && !selectedArchived && managed &&
+    !turnIsActive && !editingLastMessage && snapshot.compaction !== "running" && !requests.length &&
+    snapshot.lastTurnStatus === "interrupted" && (!snapshot.control || snapshot.control.phase === "idle" ||
+      (snapshot.control.phase === "blocked" && snapshot.control.turnId === snapshot.lastTurnId))
+    ? snapshot.lastTurnId : undefined;
+  const resumeStopped = async () => {
+    if (!stoppedTurn || resumingStopped) return;
+    setResumingStopped(true);
+    setError("");
+    try { await taskCommand({ action: "continue", turnId: stoppedTurn }); }
+    catch (e) {
+      if (selectedThreadRef.current === selected) setError(e instanceof Error ? e.message : "继续执行失败");
+    } finally { setResumingStopped(false); }
+  };
   const taskControls = snapshot && selected === snapshot.thread.id && !selectedArchived &&
     <TaskControls key={selected} snapshot={snapshot} running={turnIsActive} models={activeModels}
+      onContinueStopped={stoppedTurn ? resumeStopped : undefined} resumingStopped={resumingStopped}
       draft={composerDraft} hasAttachments={!!attachments.length}
       activeId={activeTurnId ?? undefined} queued={queuedTurns.length} showQueue={() => setContextTab("queue")}
       onQueue={snapshot.thread.status === "running" && !editingLastMessage && !uploading ? () => void send(true) : undefined}
@@ -2202,13 +2229,7 @@ function App() {
       reload={async () => {
         await api("/api/threads/" + encodeURIComponent(selected) + "/reload-switching", { method: "POST", body: "{}" });
       }}
-      command={async (body, live) => {
-        const control = await api<Snapshot["control"]>("/api/threads/" + encodeURIComponent(selected) + (live ? "/turn-settings" : "/control"), {
-          method: live ? "PATCH" : "POST", body: JSON.stringify(body),
-        });
-        setSnapshot(current => current?.thread.id === selected && current.control === snapshot.control
-          ? { ...current, control: control ?? undefined } : current);
-      }} />;
+      command={taskCommand} />;
   const sideChat = snapshot && selected === snapshot.thread.id &&
     <SideChat key={selected} active={contextTab === "ask" && (desktopLayout ? !rightSidebarCollapsed : contextOpen)}
       threadId={selected} disabled={!managed || selectedArchived} api={api}
@@ -2479,13 +2500,17 @@ function App() {
                     className="stop-button"
                     onClick={interrupt}
                     aria-label="停止当前任务"
-                    title={snapshot?.thread.activitySource === "external" ? "中止外部 Codex 任务；对应 Codex 进程可能退出" : "中止这次消息"}
+                    title={snapshot?.thread.activitySource === "external" ? "中止外部 Codex 任务；对应 Codex 进程可能退出" : "中止本轮，稍后可继续执行"}
                   >
                     <Square size={15} fill="currentColor" />
                   </button>
                 )}
+                {stoppedTurn && <button type="button" className="resume-button" disabled={resumingStopped}
+                  aria-label="继续已中止的任务" title="继续执行上次中止的任务，保留输入框草稿" onClick={resumeStopped}>
+                  {resumingStopped ? <LoaderCircle className="spin" size={15}/> : <Play size={15} fill="currentColor"/>}
+                </button>}
                 <SendButton draft={composerDraft} hasAttachments={attachments.length > 0}
-                  disabled={busy || uploading || !selected || snapshot?.thread.id !== selected} onSend={() => void send()} />
+                  disabled={busy || resumingStopped || uploading || !selected || snapshot?.thread.id !== selected} onSend={() => void send()} />
               </div>
             </div>
           </div>

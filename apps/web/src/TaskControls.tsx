@@ -93,14 +93,16 @@ function LiveSettingsPanel({ current, models, apply }: {
   </div>;
 }
 
-export function TaskControls({ snapshot, running, activeId, queued, models, draft, hasAttachments, onQueue, enqueue, command, reload, showQueue }: {
+export function TaskControls({ snapshot, running, activeId, queued, models, draft, hasAttachments, onQueue, enqueue, command, reload, showQueue, onContinueStopped, resumingStopped }: {
   snapshot: Snapshot; running: boolean; activeId?: string; queued: number; models: ModelOption[];
   draft: { subscribe: (fn: () => void) => () => void; hasText: () => boolean }; hasAttachments: boolean;
   onQueue?: () => void; enqueue: (text: string) => Promise<void>;
   command: (body: object, live?: boolean) => Promise<void>;
+  onContinueStopped?: () => Promise<void>; resumingStopped: boolean;
   reload: () => Promise<void>; showQueue: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
+  const busy = working || resumingStopped;
   const [error, setError] = useState("");
   const [text, setText] = useState("");
   const hasDraft = useSyncExternalStore(draft.subscribe, draft.hasText);
@@ -127,7 +129,7 @@ export function TaskControls({ snapshot, running, activeId, queued, models, draf
         <span className="task-status" role="status">
           {pending ? state.phase === "pausing" ? "正在暂停…" : "正在停止…" :
             paused ? "已暂停" : retrying ? <>网络中断 · <Countdown at={state.retryAt!}/></> :
-            state?.phase === "blocked" ? "队列已暂停" : state?.phase === "network" ? "网络中断" :
+            onContinueStopped ? "已中止" : state?.phase === "blocked" ? "队列已暂停" : state?.phase === "network" ? "网络中断" :
             !managed ? "外部窗口运行中" : snapshot.thread.status === "waiting_approval" ? "等待审批" :
             snapshot.thread.status === "waiting_input" ? "等待输入" : running ? "执行中" :
             snapshot.thread.status === "failed" ? "执行失败" : snapshot.thread.status === "interrupted" ? "已中止" : "空闲"}
@@ -141,6 +143,8 @@ export function TaskControls({ snapshot, running, activeId, queued, models, draf
         <div className="task-actions">
           {running && !held && activeId && <button disabled={busy} onClick={() => void run("pause")}
             title="中断当前轮次，继续时在同会话新开一轮核对进度" aria-label="暂停当前任务"><Pause size={14}/>暂停任务</button>}
+          {onContinueStopped && <button disabled={busy} className="task-primary" onClick={onContinueStopped}>
+            <Play size={14}/>{resumingStopped ? "正在继续…" : "继续执行"}</button>}
           {held && !pending && !running && <>
             {state.phase !== "blocked" && <button disabled={busy} className="task-primary" onClick={() => void run("continue")}
               aria-label="继续执行"><Play size={14}/>{retrying ? "立即继续" : "继续执行"}</button>}
@@ -150,7 +154,7 @@ export function TaskControls({ snapshot, running, activeId, queued, models, draf
               aria-label="取消本次续接" title="取消续接，保留队列"><X size={15}/>取消续接</button>}
           </>}
         </div>
-        {paused && <small>继续时在原会话新开一轮核对进度。暂停前的命令可能已终止。</small>}
+        {(paused || onContinueStopped) && <small>继续时在原会话新开一轮核对进度。之前的命令可能已终止。</small>}
       </>}
     </div>
     {managed && <LiveSettingsPanel key={activeId ?? "idle"} current={effectiveSettings(snapshot)} models={models}

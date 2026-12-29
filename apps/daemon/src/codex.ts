@@ -202,9 +202,11 @@ function snapshotFromRaw(raw: Record<string, unknown>): ThreadSnapshot {
       else changedFiles.push({ path: change.path, status: typeof kind === "string" ? kind : undefined });
     }
   }
-  const status = turns.at(-1)?.status;
+  const latest = turns.at(-1);
+  const lastTurnId = typeof latest?.id === "string" ? latest.id : undefined;
+  const status = latest?.status;
   const lastTurnStatus = status === "inProgress" ? "running" : statusFromRaw(status);
-  return { thread: summary, items, pendingRequests: [], changedFiles, plan: [], diff: "", lastTurnStatus };
+  return { thread: summary, items, pendingRequests: [], changedFiles, plan: [], diff: "", lastTurnId, lastTurnStatus };
 }
 
 export function planFromRaw(value: unknown): NonNullable<ThreadSnapshot["plan"]> {

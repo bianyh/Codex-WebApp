@@ -463,9 +463,9 @@ function updateSnapshot(event: ConsoleEvent): void {
       }
       if (mapped.diff) snapshot.diff = mapped.diff;
     }
-  } else if (method === "turn/completed") {
-    const turn = params.turn && typeof params.turn === "object" ? params.turn as Record<string, unknown> : undefined;
-    const terminalStatus = typeof turn?.status === "string" ? turn.status : typeof params.status === "string" ? params.status : "completed";
+  } else if (method === "turn/completed" || method === "turn/interrupted") {
+    const terminalStatus = method === "turn/interrupted" ? "interrupted"
+      : typeof turn?.status === "string" ? turn.status : typeof params.status === "string" ? params.status : "completed";
     if ((terminalStatus === "failed" || terminalStatus === "systemError") && turn?.error) {
       const message = errorTextFromRaw(turn.error);
       if (!snapshot.items.some((item) => item.kind === "system" && item.text === message)) {
@@ -473,6 +473,8 @@ function updateSnapshot(event: ConsoleEvent): void {
       }
     }
     snapshot.thread.status = terminalStatus === "interrupted" ? "interrupted" : terminalStatus === "failed" || terminalStatus === "systemError" ? "failed" : "completed";
+    snapshot.lastTurnId = turnId ?? snapshot.thread.activeTurnId;
+    snapshot.lastTurnStatus = snapshot.thread.status;
     if (snapshot.compaction === "running") snapshot.compaction = terminalStatus === "completed" ? "completed" : "failed";
     activeCompactions.delete(event.threadId);
     snapshot.thread.activeTurnId = undefined;
@@ -480,6 +482,8 @@ function updateSnapshot(event: ConsoleEvent): void {
     const lastAgent = [...snapshot.items].reverse().find((item) => item.kind === "agent");
     if (terminalStatus === "completed" && lastAgent && !lastAgent.status) lastAgent.status = "final_answer";
   } else if (method === "turn/started") {
+    snapshot.lastTurnId = turnId;
+    snapshot.lastTurnStatus = "running";
     snapshot.thread.status = "running";
     snapshot.thread.activeTurnId = turnId;
     snapshot.thread.canInterrupt = true;

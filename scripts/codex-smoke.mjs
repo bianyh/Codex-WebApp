@@ -49,6 +49,7 @@ const primaryCalls = [];
 const samples = [];
 const pauseText = "Wait to be paused " + randomUUID();
 const releasePause = Promise.withResolvers();
+const stops = [false, true].map(queued => ({ queued, text: "Manual stop " + randomUUID(), gate: Promise.withResolvers(), seen: false }));
 let pauseSeen = false;
 let survivorRequests = 0;
 let survivorReply;
@@ -75,6 +76,12 @@ const provider = createServer(async (request, response) => {
   if (!pauseSeen && body.includes(pauseText)) {
     pauseSeen = true;
     await releasePause.promise;
+  }
+  for (const stop of stops) {
+    if (!stop.seen && body.includes(stop.text)) {
+      stop.seen = true;
+      await stop.gate.promise;
+    }
   }
   const survivor = body.includes(survivorText);
   if (survivor) {
@@ -473,6 +480,35 @@ requires_openai_auth = false
   assert.equal(controlEvents.filter(event => event.event?.method === "turn/completed").at(-1).event.params.turn.status, "completed");
   await http(controls, "POST", { action: "auto", enabled: false });
   console.log("Automatic continuation after native retries and terminal stream failure: passed");
+  for (const stop of stops) {
+    const events = () => controlEvents.filter(e => e.event?.method === "turn/completed");
+    const before = events().length;
+    controlSend({ type: "start_turn", text: stop.text });
+    await until(() => stop.seen, "in-flight turn for red stop");
+    const turnId = (await http(`/api/threads/${controlId}`)).thread.activeTurnId;
+    assert.ok(turnId);
+    if (stop.queued) await http(queueUrl, "POST", { text: "Only after manual continuation" });
+    controlSend({ type: "interrupt_turn", turnId });
+    await until(() => events().some(e => e.event.params.turn.id === turnId && e.event.params.turn.status === "interrupted"), "stop confirmed");
+    stop.gate.resolve();
+    const stopped = await until(async () => {
+      const data = await http(`/api/threads/${controlId}`);
+      return data.lastTurnId === turnId && data.lastTurnStatus === "interrupted" && data.control?.phase !== "stopping" && data;
+    }, "stopped turn in reloaded snapshot");
+    assert.equal(stopped.control?.phase ?? "idle", stop.queued ? "blocked" : "idle");
+    assert.equal((await http(queueUrl)).length, Number(stop.queued));
+    await assert.rejects(http(controls, "POST", { action: "continue", turnId: "stale" }));
+    await http(controls, "POST", { action: "continue", turnId });
+    await until(() => events().length === before + 2 + Number(stop.queued), "continue stopped task, then drain queue");
+    const resumed = await http(`/api/threads/${controlId}`);
+    assert.equal(resumed.lastTurnStatus, "completed");
+    const messages = resumed.items.filter(item => item.kind === "user");
+    assert.match(messages.at(stop.queued ? -2 : -1).text, /上次中断/);
+    if (stop.queued) assert.equal(messages.at(-1).text, "Only after manual continuation");
+    await assert.rejects(http(controls, "POST", { action: "continue", turnId }));
+    await assert.rejects(http(controls, "POST", { action: "continue", turnId: resumed.lastTurnId }));
+  }
+  console.log("Manual red stop supports explicit continuation with and without a queue, rejects stale or completed turns");
   const liveThread = await http("/api/threads", "POST", { cwd: root, model: "gpt-6.3-astra", approvalPolicy: "never", sandbox: "read-only" });
   const liveId = liveThread.thread.id;
   const liveUrl = "/api/threads/" + liveId;
@@ -645,6 +681,7 @@ requires_openai_auth = false
   process.exitCode = 1;
 } finally {
   for (const gate of stepGates) gate.resolve();
+  for (const stop of stops) stop.gate.resolve();
   releasePause.resolve();
   releaseReply.resolve();
   for (const waiter of pending.values()) clearTimeout(waiter.timer);

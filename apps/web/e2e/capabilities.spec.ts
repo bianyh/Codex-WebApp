@@ -603,3 +603,64 @@ test("background side chat reports recovery, survives switching tabs and restore
   expect(actions.some(a => ["start_turn", "steer_turn", "interrupt_turn"].includes(String(a.type)))).toBe(false);
   expect(errors).toEqual([]);
 });
+
+for (const width of [390, 1440]) {
+  test(`red stop offers explicit continuation without sending the draft at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    const { actions, errors, emit, panel, tab } = await open(page);
+    const draft = page.locator(".composer textarea");
+    const resume = page.getByRole("button", { name: "继续已中止的任务" });
+    const control = (phase: string) => emit({ type: "turn_control", threadId: thread.id,
+      control: { phase, auto: true, attempts: 0, profile: "api", turnId: phase === "idle" ? undefined : "t1" } });
+    const turn = (id: string, status: string) => emit({ type: "thread_event", threadId: thread.id, event: {
+      method: status === "inProgress" ? "turn/started" : "turn/completed", params: { turn: { id, status } },
+    } });
+    const requests: unknown[] = [];
+    await page.route("**/api/threads/capabilities/control", async route => {
+      requests.push(route.request().postDataJSON());
+      await route.fulfill({ json: { ok: true, data: { phase: "running", turnId: "t2", profile: "api", attempts: 1 } } });
+    });
+    if (width === 390) emit({ type: "turn_queue_state", threadId: thread.id, queue: [] });
+    turn("t1", "inProgress");
+    await draft.fill("尚未发送的草稿");
+    await page.getByRole("button", { name: "停止当前任务" }).click();
+    await expect.poll(() => actions.find(a => a.type === "interrupt_turn")?.turnId).toBe("t1");
+    control("stopping");
+    turn("t1", "interrupted");
+    await expect(resume).toHaveCount(0);
+    control(width === 390 ? "idle" : "blocked");
+    await expect(resume).toBeVisible();
+    await tab("任务");
+    const sidebar = panel.getByRole("button", { name: "继续执行", exact: true });
+    await expect(sidebar).toBeVisible();
+    expect(requests).toHaveLength(0);
+    if (width === 390) {
+      await panel.getByRole("button", { name: "关闭上下文" }).click();
+      await resume.click();
+    } else {
+      await expect(panel.getByRole("button", { name: "执行下一条指令" })).toBeVisible();
+      await sidebar.click();
+    }
+    await expect.poll(() => requests).toEqual([{ action: "continue", turnId: "t1" }]);
+    turn("t2", "inProgress");
+    await expect(resume).toHaveCount(0);
+    await expect(draft).toHaveValue("尚未发送的草稿");
+    turn("t2", "completed");
+    control("idle");
+    await expect(page.locator(".stop-button")).toHaveCount(0);
+    await expect(resume).toHaveCount(0);
+    expect(actions.some(a => ["start_turn", "queue_turn", "steer_turn"].includes(String(a.type)))).toBe(false);
+    expect(errors).toEqual([]);
+  });
+}
+
+test("a previously stopped conversation can also receive a new instruction directly", async ({ page }) => {
+  const { emit, actions } = await open(page);
+  emit({ type: "turn_queue_state", threadId: thread.id, queue: [] });
+  emit({ type: "thread_snapshot", snapshot: { thread: { ...thread, status: "idle" },
+    items: [], lastTurnStatus: "interrupted", lastTurnId: "old", pendingRequests: [] } });
+  await expect(page.getByRole("button", { name: "继续已中止的任务" })).toBeVisible();
+  await page.locator(".composer textarea").fill("新指令");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect.poll(() => actions.find(a => a.text === "新指令")?.type).toBe("start_turn");
+});
