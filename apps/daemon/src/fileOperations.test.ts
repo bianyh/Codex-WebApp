@@ -49,13 +49,13 @@ it("packs multiple roots and moves a selection only after validating every desti
     await rm(path.join(parent,"output","一.txt"));
     await expect(run("move",{destination:"output"})).rejects.toThrow("已存在");
     await mkdir(path.join(parent,"target"));
-    await run("move",{destination:"target"});
+    const {path: destination} = await run("move",{destination:"target"});
     const items = await Promise.all(["一.txt","docs"].map(async name => {
-      const confirm = path.join(parent,"target",name);
+      const confirm = path.join(destination,name);
       const info = await stat(confirm);
       return { name,confirm,modifiedAt:info.mtime.toISOString(),type:info.isDirectory() ? "directory" : "file" };
     }));
-    const del = (list:typeof items) => run("delete",{parent:path.join(parent,"target"),...items[0]!,items:list});
+    const del = (list:typeof items) => run("delete",{parent:destination,...items[0]!,items:list});
     await expect(del([items[0]!,{ ...items[1]!,confirm:"bad"}])).rejects.toThrow();
     expect(await readFile(items[0]!.confirm,"utf8")).toBe("one");
     await del(items);
