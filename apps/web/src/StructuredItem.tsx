@@ -1,3 +1,4 @@
+import { deviceUrl } from "./device";
 import { agentLabel } from "./Subagents";
 import type { Item } from "./types";
 import { fileEntryFromPath, type FsEntry } from "./WorkspaceFiles";
@@ -14,7 +15,7 @@ export function StructuredItem({ item, cwd, onOpenFile }: { item: Item; cwd?: st
         <button className="file-link" type="button" onClick={() => window.dispatchEvent(new CustomEvent("codex-preview-subagent", { detail: agent.id }))}>预览任务与回复</button>
         <small>{[agentLabel(agent.status), agent.model, agent.effort].filter(Boolean).join(" · ")}</small>{agent.message && <p>{agent.message}</p>}</div>)}
       {item.links?.map((link) => <div className="search-result" key={link.url}><a href={link.url} target="_blank" rel="noreferrer">{link.title}</a>{link.snippet && <p>{link.snippet}</p>}</div>)}
-      {item.kind === "image" && (path || item.imageData) && <img className="tool-image" src={path ? `/api/fs/raw?path=${encodeURIComponent(path)}` : item.imageData} alt={item.title ?? "Codex 图片"} loading="lazy" />}
+      {item.kind === "image" && (path || item.imageData) && <img className="tool-image" src={path ? deviceUrl(`/api/fs/raw?path=${encodeURIComponent(path)}`) : item.imageData} alt={item.title ?? "Codex 图片"} loading="lazy" />}
       {target && <button className="file-link" onClick={() => onOpenFile?.(fileEntryFromPath(target.path, target.pdfPage))}>预览文件：{item.path}</button>}
       {item.kind === "image" && !path && !item.imageData && <small>Codex 未提供可预览的图片</small>}
     </div>

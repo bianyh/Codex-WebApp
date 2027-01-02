@@ -1,0 +1,21 @@
+[Unit]
+Description=Codex Console device hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=codex-hub
+Group=codex-hub
+WorkingDirectory=/opt/codex-hub
+EnvironmentFile=/etc/codex-hub/environment
+ExecStart=/opt/codex-hub/node /opt/codex-hub/server.mjs
+ExecReload=/bin/kill -HUP $MAINPID
+NoNewPrivileges=true
+CapabilityBoundingSet=
+UMask=0077
+Restart=always
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target

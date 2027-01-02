@@ -1,3 +1,4 @@
+import { deviceUrl } from "./device";
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { Upload } from "lucide-react";
 
@@ -64,7 +65,7 @@ function uploadFile<Result>(url: string, file: File, signal: AbortSignal, progre
     xhr.onerror = () => reject(new Error(`上传 ${file.name} 时连接中断`));
     xhr.onabort = () => reject(signal.reason);
     xhr.onloadend = () => signal.removeEventListener("abort", abort);
-    xhr.open("POST", url);
+    xhr.open("POST", deviceUrl(url));
     xhr.responseType = "json";
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     signal.addEventListener("abort", abort, { once: true });

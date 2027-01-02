@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111822">
+<title>Codex Console · 设备中台</title>
+<link rel="stylesheet" href="/hub.css">
+<script type="module" src="/hub.js"></script>
+</head>
+<body>
+<form id="login" hidden>
+  <b class="mark">C</b><h1>Codex Console</h1><p>使用主设备的 WebApp 密码登录设备中台</p>
+  <input type="password" id="password" autocomplete="current-password" required placeholder="登录密码" aria-label="主设备密码">
+  <button class="accent">进入中台</button><small id="error" role="alert"></small>
+</form>
+<main hidden>
+  <header><button id="home"><b class="mark">C</b> <strong>设备总览</strong></button>
+    <select id="switch" aria-label="切换设备"></select><span id="connection"></span>
+    <button id="refresh">刷新</button><button id="logout">退出</button>
+  </header>
+  <section id="overview">
+    <div class="heading"><div><small>CODEX CONSOLE</small><h1>设备与项目</h1></div><p id="counts"></p></div>
+    <div id="cards"></div>
+    <div class="filters">
+      <h2>最近会话</h2><input type="search" id="query" placeholder="搜索会话、项目或设备" aria-label="搜索会话、项目或设备">
+      <select id="projects" aria-label="筛选项目"><option value="">全部项目</option></select>
+      <button id="running" aria-pressed="false">仅运行中</button>
+    </div>
+    <div id="threads"></div><button hidden id="more">加载更多会话</button>
+  </section>
+  <div id="frames" hidden></div>
+</main>
+<div role="status" id="toast" hidden></div>
+</body></html>

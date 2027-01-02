@@ -752,6 +752,9 @@ for (const denied of [false, true]) {
 }
 
 test("edit a file and require confirmation before deleting a directory", async ({page}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async (text:string)=>{(window as any).copied=text;}}});
+  });
   const {panel,tab,errors} = await open(page);
   const file = {name:"note.md",path:"/tmp/note.md",type:"file",kind:"markdown",size:10,modifiedAt:"a"};
   const folder = {name:"docs",path:"/tmp/docs",type:"directory",kind:"directory",size:0,modifiedAt:"a"};
@@ -770,8 +773,12 @@ test("edit a file and require confirmation before deleting a directory", async (
   await panel.getByTitle("刷新",{exact:true}).click();
   await panel.getByTitle(file.path,{exact:true}).click();
   const preview = page.locator(".preview-window");
+  await preview.getByLabel("复制文件内容").click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).copied)).toBe("old");
   await preview.getByText("编辑",{exact:true}).click();
   await preview.getByLabel("编辑文件内容").fill("new");
+  await preview.getByLabel("复制文件内容").click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).copied)).toBe("new");
   await preview.getByText("保存",{exact:true}).click();
   await expect(preview).toContainText("new");
   expect(saved).toBe("new");

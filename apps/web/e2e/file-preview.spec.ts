@@ -233,3 +233,14 @@ test("Ctrl-wheel zooms continuously around the pointer without browser zoom", as
   }
   expect(await page.evaluate(() => [innerWidth, devicePixelRatio])).toEqual(originalViewport);
 });
+
+test("copy all presentation pages, including offscreen slides",async ({page})=>{
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async (text:string)=>{(window as any).copied=text;}}});
+  });
+  await openConsole(page,true,8);
+  await page.getByRole("link",{name:"PPT 旧格式"}).click();
+  await expect(page.getByRole("region",{name:"文档第 1 页"})).toBeVisible();
+  await page.getByLabel("复制文件内容").click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).copied)).toContain("Slide 8 selectable text");
+});

@@ -1,3 +1,4 @@
+import { deviceUrl } from "./device";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -32,7 +33,7 @@ import {
 const DocumentPreview = lazy(() => import("./DocumentPreview"));
 
 async function requestOfficePdf(url: string, signal: AbortSignal): Promise<ArrayBuffer> {
-  const response = await fetch(url, { credentials: "same-origin", signal });
+  const response = await fetch(deviceUrl(url), { credentials: "same-origin", signal });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(body?.error?.message || "无法转换预览，请下载原文件查看。");
@@ -98,14 +99,14 @@ function LineNumberedText({ text }: { text: string }) {
 }
 
 async function get<T>(url: string): Promise<T> {
-  const response = await fetch(url, { credentials: "include" });
+  const response = await fetch(deviceUrl(url), { credentials: "include" });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body?.error?.message ?? "请求失败");
   return body.data as T;
 }
 
 async function post<T>(url: string, body: unknown): Promise<T> {
-  const response = await fetch(url, {
+  const response = await fetch(deviceUrl(url), {
     method: "POST",
     credentials: "include",
     headers: { "content-type": "application/json" },
@@ -432,7 +433,7 @@ export function WorkspaceFiles({
         <button disabled={working} onClick={() => { setAction(undefined); setMenu(null); setError(""); }}>取消</button>
       </div>}
       {notice && <div className="fs-notice" role="status"><span>{notice}</span>
-        {archive && <a download href={"/api/fs/raw?path=" + encodeURIComponent(archive)}>下载</a>}<button onClick={() => setNotice("")} aria-label="关闭提示"><X size={12}/></button></div>}
+        {archive && <a download href={deviceUrl("/api/fs/raw?path=" + encodeURIComponent(archive))}>下载</a>}<button onClick={() => setNotice("")} aria-label="关闭提示"><X size={12}/></button></div>}
       {uploadProgress && <FileUploadProgress progress={uploadProgress} />}
       {!action && !menu && !selected.size && changedFiles?.length ? (
         <div className="changed-files-strip">
@@ -721,6 +722,44 @@ export function FilePreview({
   const [officeRequest, setOfficeRequest] = useState<{ url: string; data: Promise<ArrayBuffer> }>();
   const [draft, setDraft] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const previewImage = useRef<HTMLImageElement>(null);
+  const extractText = useRef<(() => Promise<string>) | null>(null);
+  const [copyState, setCopyState] = useState("");
+  const [copyError, setCopyError] = useState("");
+  const copyContents = async () => {
+    setCopyError(""); setCopyState("复制中…");
+    try {
+      const source = draft ?? content?.content;
+      if (source !== undefined) await copyText(source);
+      else if (entry.kind === "image") {
+        if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined")
+          throw new Error("复制图片需要支持剪贴板的 HTTPS 浏览器");
+        const image = previewImage.current;
+        if (!image?.naturalWidth) throw new Error("图片尚未加载完成");
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("无法复制该图片");
+        context.drawImage(image,0,0);
+        const png = new Promise<Blob>((resolve,reject)=>canvas.toBlob(
+          data=>data ? resolve(data) : reject(new Error("图片转换失败")), "image/png"));
+        await navigator.clipboard.write([new ClipboardItem({"image/png":png})]);
+      } else {
+        if (!extractText.current) throw new Error("文档尚未加载完成");
+        const text = extractText.current();
+        if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+          const blob = text.then(value => new Blob([value], { type:"text/plain" }));
+          await navigator.clipboard.write([new ClipboardItem({"text/plain":blob})]);
+        } else await copyText(await text);
+      }
+      setCopyState("已复制");
+      window.setTimeout(() => setCopyState(""), 1600);
+    } catch (error) {
+      setCopyState("");
+      setCopyError(error instanceof Error ? error.message : "复制失败，请检查剪贴板权限");
+    }
+  };
   const discard = () => draft === undefined || draft === content?.content || window.confirm("放弃尚未保存的修改？");
   const save = async () => {
     if (!content || draft === undefined || saving) return;
@@ -736,7 +775,7 @@ export function FilePreview({
     finally { setSaving(false); }
   };
   const lineCount = (draft ?? content?.content)?.split(/\r?\n/).length;
-  const rawUrl = entry.imageData || `/api/fs/raw?path=${encodeURIComponent(entry.path)}`;
+  const rawUrl = entry.imageData || deviceUrl(`/api/fs/raw?path=${encodeURIComponent(entry.path)}`);
   const office = entry.kind === "word" || entry.kind === "presentation" ? entry.kind : undefined;
   const isDocument = entry.kind === "pdf" || Boolean(office);
   const documentUrl = office ? `/api/fs/${office}-preview?path=${encodeURIComponent(entry.path)}` : rawUrl;
@@ -776,6 +815,9 @@ export function FilePreview({
             </span>
           </div>
           <div className="preview-actions">
+            {(content || isDocument || entry.kind === "image") && <button className="edit-command copy-contents" disabled={!!copyState}
+              title={draft !== undefined ? "复制当前草稿" : "复制文件内容"} aria-label="复制文件内容"
+              onClick={copyContents}>{copyState || (entry.kind === "image" ? "复制图片" : "复制内容")}</button>}
             {content?.revision && (draft === undefined
               ? <button className="edit-command" onClick={() => setDraft(content.content)}>编辑</button>
               : <><button className="edit-command" disabled={saving} onClick={save}>保存</button>
@@ -804,6 +846,7 @@ export function FilePreview({
             </button>
           </div>
         </header>
+        {copyError && <div role="alert" className="file-error">{copyError}</div>}
         {draft !== undefined && error && <div className="file-error">{error}</div>}
         {draft !== undefined ? <textarea className="file-editor" aria-label="编辑文件内容" spellCheck={false}
           autoFocus wrap="off" value={draft} disabled={saving} onChange={e => setDraft(e.target.value)}
@@ -826,7 +869,7 @@ export function FilePreview({
           {content?.kind === "text" && (
             <LineNumberedText text={content.content} />
           )}
-          {entry.kind === "image" && <img src={rawUrl} alt={entry.name} />}
+          {entry.kind === "image" && <img ref={previewImage} src={rawUrl} alt={entry.name} />}
           {entry.kind === "video" && (
             <VideoPreview key={entry.path} path={entry.path} name={entry.name} rawUrl={rawUrl} />
           )}
@@ -838,6 +881,7 @@ export function FilePreview({
               {(!office || officeData) && <DocumentPreview
                 url={rawUrl}
                 office={office}
+                extractText={extractText}
                 officeData={officeData}
                 initialPage={entry.pdfPage ?? 1}
               />}

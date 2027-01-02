@@ -1,3 +1,4 @@
+import { deviceUrl } from "./device";
 import { useEffect, useRef, useState } from "react";
 import { Download, LoaderCircle } from "lucide-react";
 
@@ -6,7 +7,7 @@ export function VideoPreview({ path, name, rawUrl }: { path: string; name: strin
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
-  const compatibilityUrl = `/api/fs/video-preview?path=${encodeURIComponent(path)}`;
+  const compatibilityUrl = deviceUrl(`/api/fs/video-preview?path=${encodeURIComponent(path)}`);
   useEffect(() => () => request.current?.abort(), []);
 
   async function prepare() {

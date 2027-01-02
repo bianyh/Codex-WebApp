@@ -1,8 +1,9 @@
+import { deviceKey } from "./device";
 import { approvalPolicies, sandboxModes, type PermissionUpdate } from "../../daemon/src/permissions";
 import type { ProfilesStatus } from "../../daemon/src/types";
 import { PermissionFields } from "./ThreadPermissions";
 
-export const defaultsKey = "codex-console-new-thread-defaults";
+export const defaultsKey = deviceKey("codex-console-new-thread-defaults");
 export type ThreadDefaults = Required<PermissionUpdate> & { account: "auto" | "official" | "api"; effort: string };
 const efforts = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 export function loadDefaults(): ThreadDefaults {

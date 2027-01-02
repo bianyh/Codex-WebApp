@@ -976,3 +976,11 @@ html[data-theme="light"] .agent-history .diff-preview { color: #236742; }
 .fs-notice a { color:var(--blue); white-space:nowrap; }
 .fs-batch .fs-ready { outline:1px dashed var(--blue); outline-offset:-1px; }
 .fs-check { user-select:none; }
+.preview-actions { flex-shrink:0; align-items:center; }
+.preview-actions .copy-contents { color:var(--green); }
+@media (max-width:480px) {
+  .preview-header:has(.copy-contents) { flex-basis:auto; flex-wrap:wrap; gap:6px; padding:9px 12px; }
+  .preview-header:has(.copy-contents) .preview-title { width:100%; }
+  .preview-header:has(.copy-contents) .preview-actions { width:100%; justify-content:flex-end; gap:2px; }
+  .preview-actions .copy-contents { margin-right:auto; }
+}

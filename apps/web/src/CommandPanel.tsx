@@ -1,3 +1,4 @@
+import { deviceUrl } from "./device";
 import { useEffect, useState } from "react";
 import { CircleAlert, LoaderCircle, Play, Square, Terminal, Trash2 } from "lucide-react";
 import { createCommandId } from "./commandId";
@@ -15,7 +16,7 @@ type CommandResult = {
 };
 
 async function executeCommand(cwd: string, command: string, commandId: string): Promise<CommandResult> {
-  const response = await fetch("/api/commands", {
+  const response = await fetch(deviceUrl("/api/commands"), {
     method: "POST",
     credentials: "include",
     headers: { "content-type": "application/json" },
@@ -27,7 +28,7 @@ async function executeCommand(cwd: string, command: string, commandId: string): 
 }
 
 async function stopCommand(commandId: string): Promise<void> {
-  const response = await fetch(`/api/commands/${encodeURIComponent(commandId)}`, {
+  const response = await fetch(deviceUrl(`/api/commands/${encodeURIComponent(commandId)}`), {
     method: "DELETE",
     credentials: "include",
   });

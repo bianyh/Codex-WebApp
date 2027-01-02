@@ -873,3 +873,7 @@ Codex version | schema generation | initialize | thread | turn | approvals | dif
 - POST /api/fs/operate 在规范化父目录中创建文件、确认删除或执行 ZIP 操作。ZIP 由本机 Python 3.8+ 子进程处理，解压到新目录，拒绝路径穿越与符号链接，最多 10 万项、总展开大小不超过 16 GiB 和剩余空间。
 - POST /api/fs/save 核对读取时的 SHA-256 版本，同目录写入临时文件后替换目标。版本冲突保留浏览器草稿。
 - /api/fs/operate 兼容单文件调用。compress 和 move 接受同一父目录内的 names，最多 1000 个不重复的条目。压缩清单从标准输入传给本地进程，在同目录完成临时 ZIP 后用硬链接发布，防止覆盖。目录内的链接和特殊文件计入 skipped。移动前验证目标、同名冲突、设备及目录包含关系。批量删除逐项确认规范路径、类型和修改时间。移动和删除在全部预检通过后依次执行，系统错误可能导致部分完成。
+
+### 可选设备中台
+
+[设备中台](CONSOLE_HUB.md)从受控配置读取设备 ID、回环端口和 SSH 用户 UID，转发前核对 Linux 监听者。浏览器通过 /devices/{id}/ 加载中台自带的 WebApp 构建，以带设备 ID 的 API 和 WebSocket 路径访问相应 daemon。线程选择、默认执行参数和模型偏好按设备隔离。中台入口和现有直连入口可并行使用。

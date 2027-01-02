@@ -1,3 +1,4 @@
+import { deviceUrl, deviceRoot, deviceKey } from "./device";
 import { ComposerGrip } from "./ComposerGrip";
 import { useTaskNotifications } from "./TaskNotifications";
 import type { TaskStopped } from "../../daemon/src/types";
@@ -136,7 +137,7 @@ const initialTheme = (): ThemeMode => {
 
 const storedThreadModels = (): Record<string, string> => {
   try {
-    const value = JSON.parse(localStorage.getItem("codex-console-thread-models") ?? "{}");
+    const value = JSON.parse(localStorage.getItem(deviceKey("codex-console-thread-models")) ?? "{}");
     return value && typeof value === "object" ? value as Record<string, string> : {};
   } catch {
     return {};
@@ -144,10 +145,12 @@ const storedThreadModels = (): Record<string, string> => {
 };
 
 const storedBoolean = (key: string): boolean => localStorage.getItem(key) === "true";
-const selectedThreadKey = "codex-console-selected-thread";
+const selectedThreadKey = deviceKey("codex-console-selected-thread");
 
 function storedSelectedThreadId(): string | null {
   // A reload should restore this tab even if another tab switched conversations.
+  const target = deviceRoot && new URLSearchParams(location.search).get("thread");
+  if (target && target.length <= 512) return target;
   const value = sessionStorage.getItem(selectedThreadKey) ?? localStorage.getItem(selectedThreadKey);
   return value && value.length <= 512 ? value : null;
 }
@@ -157,7 +160,7 @@ class ApiError extends Error {
 }
 
 const api = async <T,>(url: string, init?: RequestInit): Promise<T> => {
-  const response = await fetch(url, {
+  const response = await fetch(deviceUrl(url), {
     credentials: "include",
     headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
     ...init,
@@ -233,7 +236,7 @@ const MessageMarkdown = memo(function MessageMarkdown({ text, cwd, onOpenFile }:
             <img
               {...props}
               className={`markdown-image${onOpenFile ? " previewable" : ""}`}
-              src={`/api/fs/raw?path=${encodeURIComponent(target.path)}`}
+              src={deviceUrl(`/api/fs/raw?path=${encodeURIComponent(target.path)}`)}
               alt={alt ?? ""}
               title={title ?? alt}
               loading="lazy"
@@ -563,7 +566,7 @@ function TimelineItemContent({ isTask, folded, onToggleReply, item, cwd, isLastU
             {item.attachments.map((a, i) => {
               const entry = { ...fileEntryFromPath(a.path), name: a.name, kind: a.kind === "file" ? fileEntryFromPath(a.path).kind : a.kind, imageData: a.data };
               return <button key={i} title={a.name} onClick={() => onOpenFile?.(entry)}>
-                {a.kind === "image" ? <img loading="lazy" src={a.data || "/api/fs/raw?path=" + encodeURIComponent(a.path)} alt={a.name}/> : <FileIcon size={16}/>}
+                {a.kind === "image" ? <img loading="lazy" src={a.data || deviceUrl("/api/fs/raw?path=" + encodeURIComponent(a.path))} alt={a.name}/> : <FileIcon size={16}/>}
                 <span>{a.name}</span>
               </button>;
             })}
@@ -864,7 +867,7 @@ const ConversationTimeline = memo(function ConversationTimeline({ items, summary
   const update = navigation.update;
   const cancelEntry = useThreadEntryScroll(container, content, update);
 
-  const processKey = "process-expanded:" + props.threadId;
+  const processKey = deviceKey("process-expanded:" + props.threadId);
   const [processSetting, setProcessSetting] = useState(() => sessionStorage.getItem(processKey));
   const processExpanded = processSetting === null
     ? (props.isRunning || Boolean(props.parentThreadId)) && (paginated || items.length <= AUTO_EXPAND_PROCESS_LIMIT)
@@ -1350,7 +1353,7 @@ function App() {
   const [previewEntry, setPreviewEntry] = useState<FsEntry | null>(null);
   const [queuedTurns, setQueuedTurns] = useState<QueueEntry[]>([]);
   const [executionSettings, setExecutionSettings] = useState<Record<string, ExecutionSettings>>(() => {
-    try { const value = JSON.parse(localStorage.getItem("codex-console-execution-settings") ?? "{}"); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; }
+    try { const value = JSON.parse(localStorage.getItem(deviceKey("codex-console-execution-settings")) ?? "{}"); return value && typeof value === "object" && !Array.isArray(value) ? value : {}; } catch { return {}; }
   });
   const [threadActionsOpen, setThreadActionsOpen] = useState(false);
   const [permissionsFor, setPermissionsFor] = useState<string | null>(null);
@@ -1363,7 +1366,7 @@ function App() {
   const { refresh: refreshProfiles } = profiles;
   const [officialModels, setOfficialModels] = useState<ModelOption[]>([]);
   const [threadDefaults, setThreadDefaults] = useState(loadDefaults);
-  const [defaultModel, setDefaultModel] = useState(() => localStorage.getItem("codex-console-default-model") ?? "");
+  const [defaultModel, setDefaultModel] = useState(() => localStorage.getItem(deviceKey("codex-console-default-model")) ?? "");
   const [threadModels, setThreadModels] = useState<Record<string, string>>(storedThreadModels);
   const [attachments, setAttachments] = useState<UploadAttachment[]>([]);
   const { upload: uploadAttachments, progress: uploadProgress, active: activeUpload, cancel: cancelAttachmentUpload } = useFileUploads();
@@ -1389,7 +1392,7 @@ function App() {
   }), [composerDraft]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<UploadAttachment[]>([]);
-  const hadStoredDefaultModel = useRef(localStorage.getItem("codex-console-default-model") !== null);
+  const hadStoredDefaultModel = useRef(localStorage.getItem(deviceKey("codex-console-default-model")) !== null);
   const freshThreadRef = useRef<string | null>(null);
   const currentThread = snapshot?.thread.id === selected
     ? snapshot.thread
@@ -1456,10 +1459,10 @@ function App() {
     localStorage.setItem("codex-console-theme", theme);
   }, [theme]);
   useEffect(() => {
-    localStorage.setItem("codex-console-default-model", defaultModel);
+    localStorage.setItem(deviceKey("codex-console-default-model"), defaultModel);
   }, [defaultModel]);
   useEffect(() => {
-    localStorage.setItem("codex-console-thread-models", JSON.stringify(threadModels));
+    localStorage.setItem(deviceKey("codex-console-thread-models"), JSON.stringify(threadModels));
   }, [threadModels]);
   useEffect(() => {
     localStorage.setItem("codex-console-left-sidebar-collapsed", String(leftSidebarCollapsed));
@@ -1523,7 +1526,7 @@ function App() {
     const fallback = threads.find((thread) => !unavailableThreadIds.current.has(thread.id));
     if (fallback) setSelected(fallback.id);
   }, [archivedThreads, selected, threads]);
-  useEffect(() => { localStorage.setItem("codex-console-execution-settings", JSON.stringify(executionSettings)); }, [executionSettings]);
+  useEffect(() => { localStorage.setItem(deviceKey("codex-console-execution-settings"), JSON.stringify(executionSettings)); }, [executionSettings]);
   useEffect(() => { const media = window.matchMedia("(min-width: 1121px)"); const change = () => setDesktopLayout(media.matches); media.addEventListener("change", change); return () => media.removeEventListener("change", change); }, []);
   useEffect(() => {
     const open = (event: Event) => { const id = (event as CustomEvent<unknown>).detail; if (typeof id === "string") { setArchivedThreads(false); setSelected(id); } };
@@ -1583,7 +1586,7 @@ function App() {
     let closed = false;
     const connect = () => {
       const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      const socket = new WebSocket(`${protocol}//${location.host}/ws`);
+      const socket = new WebSocket(`${protocol}//${location.host}${deviceRoot}/ws`);
       wsRef.current = socket;
       subscribedThreadRef.current = null;
       socket.onopen = () => {
@@ -2696,7 +2699,7 @@ createRoot(document.getElementById("root")!).render(
   </React.StrictMode>,
 );
 
-if ("serviceWorker" in navigator && import.meta.env.PROD) {
+if (!deviceRoot && "serviceWorker" in navigator && import.meta.env.PROD) {
   window.addEventListener("load", () => {
     void navigator.serviceWorker.register("/sw.js");
   });

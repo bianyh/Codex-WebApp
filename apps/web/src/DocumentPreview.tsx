@@ -25,7 +25,7 @@ class PdfResources {
   }
 }
 
-export default function DocumentPreview({ url, office, officeData, initialPage }: { url: string; office?: "word" | "presentation"; officeData?: Promise<ArrayBuffer>; initialPage: number }) {
+export default function DocumentPreview({ url, office, officeData, initialPage, extractText }: { extractText: { current: (() => Promise<string>) | null }; url: string; office?: "word" | "presentation"; officeData?: Promise<ArrayBuffer>; initialPage: number }) {
   const [document, setDocument] = useState<{ pdf: PDFDocumentProxy; page: number; ratio: number }>();
   const [loadingError, setLoadingError] = useState("");
 
@@ -42,6 +42,18 @@ export default function DocumentPreview({ url, office, officeData, initialPage }
       const page = Math.min(initialPage, pdf.numPages);
       const { width, height } = (await pdf.getPage(page)).getViewport({ scale: 1 });
       if (controller.signal.aborted) return;
+      // Read the underlying PDF text on demand, including pages outside the viewport.
+      extractText.current = async () => {
+        const pages: string[] = [];
+        for (let n = 1; n <= pdf.numPages; n++) {
+          controller.signal.throwIfAborted();
+          const { items } = await (await pdf.getPage(n)).getTextContent();
+          pages.push(items.map(item => "str" in item ? item.str + (item.hasEOL ? "\n" : "") : "").join("").trimEnd());
+        }
+        const text = pages.join("\n\n");
+        if (!text.trim()) throw new Error("文档没有可提取的文字，可能是扫描件");
+        return text;
+      };
       setDocument({ pdf, page, ratio: height / width });
     })().catch((reason: unknown) => {
       if (controller.signal.aborted) return;
@@ -49,11 +61,12 @@ export default function DocumentPreview({ url, office, officeData, initialPage }
       else setLoadingError(office && !loadingTask && reason instanceof Error ? reason.message : "无法打开预览，请确认文件存在且可读取，或下载后查看。");
     });
     return () => {
+      extractText.current = null;
       controller.abort();
       if (loadingTask) void loadingTask.destroy().catch(() => {}).finally(() => worker?.destroy());
       else worker?.destroy();
     };
-  }, [url, office, officeData, initialPage]);
+  }, [url, office, officeData, initialPage, extractText]);
 
   if (document) return <PdfReader pdf={document.pdf} initialPage={document.page} fallbackRatio={document.ratio} />;
   return <div className="document-preview-pending">

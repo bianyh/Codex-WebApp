@@ -1,3 +1,4 @@
+import { deviceKey } from "./device";
 import { Bell, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { TaskStopped } from "../../daemon/src/types";
@@ -134,7 +135,7 @@ export function useTaskNotifications(signedIn: boolean, open: (threadId: string)
     const notice = {
       title: "Codex · " + labels[event.status],
       body: typeof event.title === "string" && event.title ? event.title : "会话 " + event.threadId.slice(-8),
-      tag: "codex-" + event.threadId + "-" + event.turnId, threadId: event.threadId,
+      tag: deviceKey("codex-" + event.threadId + "-" + event.turnId), threadId: event.threadId,
     };
     if (permission() !== "granted") { setToast(notice); return; }
     void oncePerBrowser(notice.tag, () => show(notice)).catch(() => show(notice));
